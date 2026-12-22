@@ -1,7 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../constants/api_keys.dart';
-import 'time_utils.dart';
+import 'kma_forecast.dart';
 
 class ApiDiagnostics {
   static final _dio = Dio(BaseOptions(connectTimeout: const Duration(seconds: 5)));
@@ -9,7 +9,7 @@ class ApiDiagnostics {
   static Future<void> runTests() async {
     debugPrint('=== API Key Diagnostics Start ===');
 
-    final kmaTime = getKMABaseDateTime();
+    final kmaTime = kmaBaseDateTime(kstNow());
     final date = kmaTime['date']!;
     final time = kmaTime['time']!;
 

@@ -6,13 +6,14 @@ import '../models/weather.dart' as model;
 import '../models/spot.dart';
 import 'cache_service.dart';
 import '../utils/weather_utils.dart';
-import '../utils/time_utils.dart';
+import '../utils/kma_forecast.dart';
 import '../utils/weather_themes.dart';
 import 'api_http.dart';
 
 class WeatherService {
   static final _dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 10),
+    receiveTimeout: const Duration(seconds: 10),
     headers: {'Content-Type': 'application/json'},
     responseType: ResponseType.json,
   ));
@@ -26,7 +27,8 @@ class WeatherService {
     final grid = (region == SpotRegion.jejuCity)
         ? {'nx': 53, 'ny': 38}
         : {'nx': 52, 'ny': 33};
-    final kmaTime = getKMABaseDateTime();
+    final kst = kstNow();
+    final kmaTime = kmaBaseDateTime(kst);
 
     try {
       // Use the decoded service key and let Uri encode it exactly once.
@@ -49,7 +51,7 @@ class WeatherService {
       if (itemsWrapper is! Map) throw Exception('No items in response');
 
       final items = (itemsWrapper['item'] as List?) ?? [];
-      final result = _parseItems(items, detectTimeOfDay());
+      final result = _parseItems(items, kst, detectTimeOfDay());
 
       await CacheService.set(cacheKey, _toJson(result));
       return result;
@@ -57,44 +59,20 @@ class WeatherService {
       debugPrint('Weather API Error: $e');
       return (await CacheService.getStale<model.WeatherData>(
               cacheKey, _fromJson)) ??
-          _mockWeather(detectTimeOfDay());
+          _fallbackWeather(detectTimeOfDay());
     }
   }
 
-  static model.WeatherData _parseItems(List items, model.TimeOfDay timeOfDay) {
-    final target = '${DateTime.now().hour.toString().padLeft(2, '0')}00';
-    String pty = '0', sky = '1';
-    double wsd = 0;
-    String? tmp;
-    String? fallbackTmp;
-
-    for (final item in items) {
-      if (item['category'] == 'TMP' && fallbackTmp == null) {
-        fallbackTmp = item['fcstValue'].toString();
-      }
-      if (item['fcstTime']?.toString() != target) continue;
-      switch (item['category']) {
-        case 'PTY':
-          pty = item['fcstValue'].toString();
-          break;
-        case 'WSD':
-          wsd = double.tryParse(item['fcstValue'].toString()) ?? 0;
-          break;
-        case 'TMP':
-          tmp = item['fcstValue'].toString();
-          break;
-        case 'SKY':
-          sky = item['fcstValue'].toString();
-          break;
-      }
-    }
-
-    tmp ??= fallbackTmp;
-    final condition = classifyWeather(pty, wsd, sky);
+  static model.WeatherData _parseItems(
+      List items, DateTime kst, model.TimeOfDay timeOfDay) {
+    final forecast = forecastAt(items, kst);
+    final wsd = double.tryParse(forecast['WSD'] ?? '') ?? 0;
+    final condition =
+        classifyWeather(forecast['PTY'] ?? '0', wsd, forecast['SKY'] ?? '1');
     final theme = getWeatherTheme(condition, timeOfDay);
     return model.WeatherData(
       condition: condition,
-      temperature: tmp != null ? '$tmp°C' : '--°C',
+      temperature: '${forecast['TMP'] ?? '--'}°C',
       wind: wsd,
       updatedAt: DateTime.now(),
       fromCache: false,
@@ -103,7 +81,7 @@ class WeatherService {
     );
   }
 
-  static model.WeatherData _mockWeather(model.TimeOfDay timeOfDay) {
+  static model.WeatherData _fallbackWeather(model.TimeOfDay timeOfDay) {
     final theme = getWeatherTheme(model.WeatherCondition.clear, timeOfDay);
     return model.WeatherData(
       condition: model.WeatherCondition.clear,
@@ -111,6 +89,7 @@ class WeatherService {
       wind: 3.2,
       updatedAt: DateTime.now(),
       fromCache: false,
+      isFallback: true,
       bgColor: theme.bgColor,
       accentColor: theme.accentColor,
     );
