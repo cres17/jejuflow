@@ -7,7 +7,6 @@ import '../../app.dart';
 import '../../core/constants/colors.dart';
 import '../../core/constants/spot_data.dart';
 import '../../core/models/spot.dart';
-import '../../core/models/weather.dart' hide TimeOfDay;
 import '../../providers/app_providers.dart';
 import '../../shared/widgets/app_ui.dart';
 import '../../shared/widgets/jejuflow_logo.dart';
