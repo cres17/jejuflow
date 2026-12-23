@@ -4,6 +4,8 @@ import 'package:jejuflow/core/models/saved_route.dart';
 import 'package:jejuflow/core/models/spot.dart';
 import 'package:jejuflow/core/utils/route_utils.dart';
 
+import 'support/saved_route_fixture.dart';
+
 void main() {
   group('Route Utilities Tests', () {
     Spot createMockSpot({
@@ -170,6 +172,52 @@ void main() {
       // Second spot earliest arrival is plan[0].departure + transfer time
       // Check that it's after the departure of the first spot
       expect(plan[1].arrival.isAfter(plan[0].departure), isTrue);
+    });
+
+    test('TourAPI 장소 사이도 저장된 좌표로 이동 시간을 계산한다', () {
+      final at = DateTime(2026, 12, 24, 10);
+      final plan = buildDayPlan([
+        savedRoute('west', at, lat: 33.39, lng: 126.24),
+        savedRoute('east', at, lat: 33.46, lng: 126.94),
+      ], const {});
+
+      expect(plan[1].distanceFromPreviousKm, greaterThan(50));
+      expect(
+        plan[1].transferMinutes,
+        estimateTransferMinutes(plan[1].distanceFromPreviousKm),
+      );
+      expect(
+        plan[1].arrival,
+        plan[0].departure.add(Duration(minutes: plan[1].transferMinutes)),
+      );
+    });
+
+    test('방문 시각이 같으면 저장된 순서를 지킨다', () {
+      final at = DateTime(2026, 12, 24);
+      final ids = [for (var i = 0; i < 40; i++) 'spot-$i'];
+      final plan = buildDayPlan(
+          [for (final id in ids) savedRoute(id, at)], const {});
+      expect(plan.map((item) => item.route.id), ids);
+    });
+
+    test('방문 순서를 바꾸면 시각은 그대로 두고 장소만 자리를 바꾼다', () {
+      final day = DateTime(2026, 12, 24);
+      final routes = [
+        savedRoute('c', day.add(const Duration(hours: 15))),
+        savedRoute('next-day', day.add(const Duration(days: 1))),
+        savedRoute('a', day.add(const Duration(hours: 9))),
+        savedRoute('b', day.add(const Duration(hours: 12))),
+      ];
+
+      final reordered = reorderVisits(routes, ['c', 'a', 'b']);
+      final sameDay =
+          reordered.where((route) => route.id != 'next-day').toList();
+
+      expect(buildDayPlan(sameDay, const {}).map((item) => item.route.id),
+          ['c', 'a', 'b']);
+      expect(sameDay.map((route) => route.savedAt.hour), [9, 12, 15]);
+      expect(reordered[1].id, 'next-day');
+      expect(reordered[1].savedAt, day.add(const Duration(days: 1)));
     });
   });
 }

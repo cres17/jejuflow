@@ -163,9 +163,12 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
       AppLanguage lang, List<SavedRoute> selectedRoutes) {
     return ReorderableListView.builder(
       padding: const EdgeInsets.fromLTRB(24, 0, 24, 120),
-      onReorderItem: (oldIndex, newIndex) => ref
-          .read(savedRoutesProvider.notifier)
-          .reorderItem(oldIndex, newIndex),
+      onReorderItem: (oldIndex, newIndex) {
+        // 이 목록은 선택한 날짜를 시간순으로 정렬한 것이라, 저장 목록의 순번과 다르다.
+        final ids = [for (final item in plan) item.route.id];
+        ids.insert(newIndex, ids.removeAt(oldIndex));
+        ref.read(savedRoutesProvider.notifier).reorderVisitsOfDay(ids);
+      },
       proxyDecorator: (child, _, __) => Material(
           color: Colors.transparent,
           elevation: 10,

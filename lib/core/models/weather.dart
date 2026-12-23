@@ -9,6 +9,9 @@ class WeatherData {
   final double wind;
   final DateTime updatedAt;
   final bool fromCache;
+
+  /// 예보도 캐시도 읽지 못해 채운 값. 화면에 실제 날씨처럼 표시하지 않는다.
+  final bool isFallback;
   final Color bgColor;
   final Color accentColor;
 
@@ -18,6 +21,7 @@ class WeatherData {
     required this.wind,
     required this.updatedAt,
     required this.fromCache,
+    this.isFallback = false,
     required this.bgColor,
     required this.accentColor,
   });

@@ -7,7 +7,6 @@ import '../../app.dart';
 import '../../core/constants/colors.dart';
 import '../../core/constants/spot_data.dart';
 import '../../core/models/spot.dart';
-import '../../core/models/weather.dart' hide TimeOfDay;
 import '../../providers/app_providers.dart';
 import '../../shared/widgets/app_ui.dart';
 import '../../shared/widgets/jejuflow_logo.dart';
@@ -22,16 +21,37 @@ class NowScreen extends ConsumerStatefulWidget {
 class _NowScreenState extends ConsumerState<NowScreen> {
   Offset _drag = Offset.zero;
   bool _loadLiveData = false;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshAfterResume);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future<void>.delayed(const Duration(milliseconds: 1200), () {
         if (!mounted) return;
         setState(() => _loadLiveData = true);
       });
     });
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  // 앱을 켜 둔 채 돌아오면 시각과 날씨가 처음 열었을 때 값에 머물러 있다.
+  void _refreshAfterResume() {
+    if (!_loadLiveData) return;
+    final weather = ref.read(currentWeatherProvider).valueOrNull;
+    if (weather != null &&
+        (weather.isFallback ||
+            DateTime.now().difference(weather.updatedAt) >
+                const Duration(minutes: 10))) {
+      ref.invalidate(weatherProvider);
+    }
+    setState(() {});
   }
 
   @override
@@ -50,7 +70,9 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     final lang = ref.watch(appLanguageProvider);
     final now = DateTime.now();
     final hour = now.hour + now.minute / 60;
-    final weather = weatherAsync?.valueOrNull;
+    final loadedWeather = weatherAsync?.valueOrNull;
+    final weatherFailed = loadedWeather?.isFallback ?? false;
+    final weather = weatherFailed ? null : loadedWeather;
     final isIndoorFlow = weather?.isBad ?? false;
     final recommended = apiSpots.isNotEmpty
         ? apiSpots.where((s) => isIndoorFlow ? s.isIndoor : s.isOutdoor)
@@ -107,18 +129,23 @@ class _NowScreenState extends ConsumerState<NowScreen> {
                   const SizedBox(height: 12),
                   AppSunArc(
                     hour: hour,
-                    temperature: weather?.temperature ?? '22°C',
+                    temperature: weather?.temperature ?? '--',
                     weatherLabel: weather == null
-                        ? weatherLabelFor(lang, WeatherCondition.clear)
+                        ? _weatherPendingLabel(lang, failed: weatherFailed)
                         : weatherLabelFor(lang, weather.condition),
-                    weatherIcon: weather?.iconData ?? Icons.wb_sunny_rounded,
+                    weatherIcon: weather?.iconData ??
+                        (weatherFailed
+                            ? Icons.cloud_off_rounded
+                            : Icons.cloud_sync_rounded),
                     onHourChanged: (_) {},
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    isIndoorFlow
-                        ? _weatherIndoorCopy(lang)
-                        : _weatherOutdoorCopy(lang),
+                    weather == null
+                        ? _weatherPendingCopy(lang, failed: weatherFailed)
+                        : isIndoorFlow
+                            ? _weatherIndoorCopy(lang)
+                            : _weatherOutdoorCopy(lang),
                     textAlign: TextAlign.center,
                     style: GoogleFonts.inter(
                         fontSize: 14, color: AppColors.text2, height: 1.35),
@@ -337,6 +364,30 @@ class _ProgressDots extends StatelessWidget {
     );
   }
 }
+
+String _weatherPendingLabel(AppLanguage lang, {required bool failed}) =>
+    switch (lang) {
+      AppLanguage.ko => failed ? '날씨 정보 없음' : '날씨 확인 중',
+      AppLanguage.en => failed ? 'Weather unavailable' : 'Checking weather',
+      AppLanguage.ja => failed ? '天気情報なし' : '天気を確認中',
+      AppLanguage.zh => failed ? '暂无天气信息' : '正在获取天气',
+    };
+
+String _weatherPendingCopy(AppLanguage lang, {required bool failed}) =>
+    switch (lang) {
+      AppLanguage.ko => failed
+          ? '날씨를 불러오지 못했어요. 출발 전에 예보를 확인해주세요.'
+          : '지금 날씨에 맞는 곳을 찾고 있어요.',
+      AppLanguage.en => failed
+          ? "Couldn't load the weather. Check the forecast before you go."
+          : 'Finding places that suit the weather right now.',
+      AppLanguage.ja => failed
+          ? '天気を読み込めませんでした。出発前に予報をご確認ください。'
+          : '今の天気に合う場所を探しています。',
+      AppLanguage.zh => failed
+          ? '无法获取天气。出发前请先查看天气预报。'
+          : '正在寻找适合当前天气的地点。',
+    };
 
 String _weatherIndoorCopy(AppLanguage lang) => switch (lang) {
       AppLanguage.ko => '날씨가 거칠어요. 실내에서 천천히 둘러보세요.',

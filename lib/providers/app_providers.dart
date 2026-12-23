@@ -1,11 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import '../core/models/spot.dart';
 import '../core/models/weather.dart';
 import '../core/models/bus_arrival.dart';
 import '../core/models/saved_route.dart';
+import '../core/models/saved_routes_codec.dart';
 import '../core/models/crowd_data.dart';
 import '../core/models/place.dart';
 import '../core/constants/colors.dart';
@@ -16,6 +18,7 @@ import '../core/services/tour_service.dart';
 import '../core/services/color_extract_service.dart';
 import '../core/services/local_notification_service.dart';
 import '../core/utils/location_utils.dart';
+import '../core/utils/route_utils.dart';
 import '../core/utils/weather_utils.dart';
 
 // Cross-tab navigation and route-draft state.
@@ -221,7 +224,6 @@ final appInitProvider = FutureProvider<void>((ref) async {
   final region = await detectRegion();
   ref.read(regionProvider.notifier).state = region;
   await ref.read(weatherProvider(region).future);
-  await ref.read(savedRoutesProvider.notifier).load();
   final box = Hive.box<String>('cache');
   if (box.get('notifications:weather') == 'true') {
     await box.put('notifications:weather', 'false');
@@ -229,7 +231,7 @@ final appInitProvider = FutureProvider<void>((ref) async {
   }
   final language = ref.read(appLanguageProvider).name;
   if (ref.read(routeRemindersEnabledProvider)) {
-    final routes = ref.read(savedRoutesProvider).valueOrNull ?? const [];
+    final routes = await ref.read(savedRoutesProvider.future);
     await LocalNotificationService.scheduleRouteReminders(
       routes,
       languageCode: language,
@@ -349,27 +351,22 @@ final crowdProvider =
 // Locally persisted route schedule and reminder synchronization.
 class SavedRoutesNotifier extends AsyncNotifier<List<SavedRoute>> {
   static const _key = 'saved_routes';
+  static const _unreadableKey = 'saved_routes_unreadable';
 
+  // 저장된 일정을 첫 상태로 읽는다. 빈 목록으로 시작하면 다 읽기 전에 추가한 일정 하나가
+  // 기존 일정 전체를 덮어쓴다.
   @override
-  Future<List<SavedRoute>> build() async => [];
-
-  Future<void> load() async {
+  Future<List<SavedRoute>> build() async {
     final box = Hive.box<String>('routes');
-    final raws = box.get(_key);
-    if (raws == null || raws.isEmpty) {
-      state = const AsyncData([]);
-      return;
+    final stored = decodeSavedRoutes(box.get(_key));
+    if (stored.unreadable.isNotEmpty) {
+      await box.put(_unreadableKey, jsonEncode(stored.unreadable));
     }
-    try {
-      final list = (raws.split('||')).map(SavedRoute.fromJson).toList();
-      state = AsyncData(list);
-    } catch (_) {
-      state = const AsyncData([]);
-    }
+    return stored.routes;
   }
 
   Future<void> add(SavedRoute route) async {
-    final current = state.valueOrNull ?? [];
+    final current = await future;
     if (current.any((r) => r.id == route.id)) return;
     final updated = [route, ...current];
     state = AsyncData(updated);
@@ -383,7 +380,7 @@ class SavedRoutesNotifier extends AsyncNotifier<List<SavedRoute>> {
   }
 
   Future<void> remove(String id) async {
-    final current = state.valueOrNull ?? [];
+    final current = await future;
     final removed = current.where((r) => r.id == id).toList();
     if (removed.isEmpty) return;
     final removedSpotId = removed.first.spotId;
@@ -404,7 +401,7 @@ class SavedRoutesNotifier extends AsyncNotifier<List<SavedRoute>> {
   }
 
   Future<void> reschedule(String id, DateTime scheduledAt) async {
-    final current = state.valueOrNull ?? [];
+    final current = await future;
     SavedRoute? previous;
     for (final route in current) {
       if (route.id == id) {
@@ -436,17 +433,27 @@ class SavedRoutesNotifier extends AsyncNotifier<List<SavedRoute>> {
     }
   }
 
-  Future<void> reorderItem(int oldIndex, int newIndex) async {
-    final list = List<SavedRoute>.from(state.valueOrNull ?? []);
-    final item = list.removeAt(oldIndex);
-    list.insert(newIndex, item);
-    state = AsyncData(list);
-    await _persist(list);
+  /// 하루 일정의 방문 순서를 바꾼다. 방문 시각이 바뀐 일정은 알림도 다시 예약한다.
+  Future<void> reorderVisitsOfDay(List<String> orderedIds) async {
+    final current = await future;
+    final updated = reorderVisits(current, orderedIds);
+    state = AsyncData(updated);
+    await _persist(updated);
+    if (!ref.read(routeRemindersEnabledProvider)) return;
+    final previous = {for (final route in current) route.id: route.savedAt};
+    for (final route in updated) {
+      if (route.savedAt == previous[route.id]) continue;
+      await LocalNotificationService.cancelRouteReminder(route);
+      await LocalNotificationService.scheduleRouteReminder(
+        route,
+        languageCode: ref.read(appLanguageProvider).name,
+      );
+    }
   }
 
   Future<void> _persist(List<SavedRoute> routes) async {
     final box = Hive.box<String>('routes');
-    await box.put(_key, routes.map((r) => r.toJson()).join('||'));
+    await box.put(_key, encodeSavedRoutes(routes));
   }
 }
 
