@@ -1,36 +1,51 @@
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:url_launcher/url_launcher.dart';
+
 import '../../core/constants/colors.dart';
 import '../../core/constants/spot_data.dart';
 import '../../core/models/saved_route.dart';
 import '../../core/models/spot.dart';
 import '../../core/models/weather.dart' show WeatherCondition;
 import '../../core/utils/flow_planner.dart';
+import '../../core/utils/jeju_travel.dart';
+import '../../core/utils/journey.dart';
 import '../../core/utils/route_utils.dart';
+import '../../core/utils/trip_finder.dart';
 import '../../providers/app_providers.dart';
-import '../../shared/flow_labels.dart';
-import '../../shared/widgets/app_ui.dart';
-import 'clear_path_map.dart';
+import '../../shared/trip_labels.dart';
+import 'add_place_sheet.dart';
+import 'day_labels.dart';
+import 'day_map.dart';
+import 'day_player.dart';
+import 'leg_guide.dart';
+import 'map_view.dart';
+import 'order_compare.dart';
+import 'place_thumb.dart';
+import 'plan_list.dart';
 
-// ─── Design tokens (mirrors jf-tokens.jsx EG palette) ────────────────────────
-class _C {
-  static const surface = Color(0xFFFCF9F2);
-  static const surfaceLow = Color(0xFFF6F3ED);
-  static const surfaceCt = Color(0xFFF0EEE7);
-  static const ink = Color(0xFF1C1C18);
-  static const ink2 = Color(0xFF444844);
-  static const outline = Color(0xFF757873);
-  static const outlineV = Color(0xFFC5C7C2);
-  static const primary = Color(0xFF4B6450);
-  static const primaryC = Color(0xFFDAF7DD);
-  static const onPrimaryC = Color(0xFF334C3A);
-  static const tertiary = Color(0xFFA43D00);
-}
+const _paper = Color(0xFFFCF9F2);
 
+/// 장소마다 다른 색. 지도의 핀과 길, 시간표의 번호가 같은 색을 쓴다.
+const _palette = [
+  Color(0xFFE4570C),
+  Color(0xFF2E8055),
+  Color(0xFF8B4BC4),
+  Color(0xFFD0386A),
+  Color(0xFF9A6A0C),
+  Color(0xFF0E7F8C),
+  Color(0xFF4B55C6),
+  Color(0xFF7A4B33),
+];
+
+/// 시트가 멈추는 높이
+enum _Snap { high, guide, middle, low }
+
+/// 화면 가득한 지도와, 끌어올려 바로 고치는 하루 시간표.
 class RoutesScreen extends ConsumerStatefulWidget {
   const RoutesScreen({super.key});
 
@@ -38,889 +53,1024 @@ class RoutesScreen extends ConsumerStatefulWidget {
   ConsumerState<RoutesScreen> createState() => _RoutesScreenState();
 }
 
-class _RoutesScreenState extends ConsumerState<RoutesScreen> {
-  String? _selectedDateKey;
-  bool _editMode = false;
+class _RoutesScreenState extends ConsumerState<RoutesScreen>
+    with TickerProviderStateMixin {
+  late final MapView _view;
+  late final AnimationController _slide;
+  late final InnerBack _innerBack;
+  final _scroll = ScrollController();
+  final _time = ValueNotifier<DateTime>(DateTime(0));
 
-  /// 지도의 귤이 머물거나 가고 있는 장소의 순번
-  int? _currentStop;
+  /// 일정마다 정해 둔 색의 순번. 순서를 바꿔도 색은 그대로다.
+  final _colors = <String, int>{};
+
+  /// 일정은 없지만 새로 추가한 날짜
+  final _addedDays = <DateTime>{};
+
+  /// 닫은 순서 변경 제안
+  final _dismissed = <String>{};
+
+  DateTime? _day;
+  _Snap _snap = _Snap.middle;
+  double? _sheetTop;
+  double _slideFrom = 0;
+  Map<_Snap, double> _tops = const {};
+
+  /// 시간표에서 펼친 일정
+  String? _openedId;
+
+  /// 자세히 보는 이동이 떠나는 장소의 순번
+  int? _leg;
+  bool _comparing = false;
+  bool _playing = false;
+
+  /// 하루를 이어 볼 때 머물거나 가고 있는 장소의 순번
+  int? _stop;
+
+  /// 지도에서 고른 들를 곳
+  String? _pickedDetour;
+  List<DayPlanItem> _plan = const [];
+  String? _shown;
+
+  AppLanguage get _lang => ref.read(appLanguageProvider);
+  SavedRoutesNotifier get _routes => ref.read(savedRoutesProvider.notifier);
 
   @override
-  Widget build(BuildContext context) {
-    final routesAsync = ref.watch(savedRoutesProvider);
-    final lang = ref.watch(appLanguageProvider);
+  void initState() {
+    super.initState();
+    _view = MapView(this);
+    _slide = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+    )
+      ..addListener(_moveSheet)
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.completed) _showOnMapNextFrame();
+      });
+    _innerBack = ref.read(innerBackProvider)..close = _closeInner;
+  }
 
-    return Scaffold(
-      backgroundColor: _C.surface,
-      body: SafeArea(
-        child: routesAsync.when(
-          loading: () =>
-              const Center(child: CircularProgressIndicator(color: _C.primary)),
-          error: (_, __) => const SizedBox.shrink(),
-          data: (routes) {
-            final grouped = <String, List<SavedRoute>>{};
-            for (final r in routes) {
-              grouped
-                  .putIfAbsent(dayKeyOf(r.savedAt), () => [])
-                  .add(r);
-            }
-            final dateKeys = grouped.keys.toList()..sort();
+  @override
+  void dispose() {
+    if (_innerBack.close == _closeInner) _innerBack.close = null;
+    _slide.dispose();
+    _view.dispose();
+    _scroll.dispose();
+    _time.dispose();
+    super.dispose();
+  }
 
-            if ((_selectedDateKey == null ||
-                    !dateKeys.contains(_selectedDateKey)) &&
-                dateKeys.isNotEmpty) {
-              final today = dayKeyOf(DateTime.now());
-              _selectedDateKey = dateKeys.lastWhere(
-                (k) => k.compareTo(today) <= 0,
-                orElse: () => dateKeys.first,
-              );
-            }
+  // ── 시트 ──
 
-            final selectedRoutes = _selectedDateKey != null
-                ? (grouped[_selectedDateKey] ?? [])
-                : <SavedRoute>[];
-            final flow = ref.watch(dayFlowProvider(_selectedDateKey ?? ''));
-            final totalSpots = selectedRoutes.length;
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── Header ──────────────────────────────────────────────
-                _Header(
-                  lang: lang,
-                  spotCount: totalSpots,
-                  editMode: _editMode,
-                  hasRoutes: routes.isNotEmpty,
-                  onToggleEdit: () => setState(() => _editMode = !_editMode),
-                ),
-
-                // ── Date tabs ─────────────────────────────────────────────
-                if (dateKeys.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  _DateTabBar(
-                    dateKeys: dateKeys,
-                    selected: _selectedDateKey,
-                    onSelect: (k) => setState(() {
-                      _selectedDateKey = k;
-                      _editMode = false;
-                      _currentStop = null;
-                    }),
-                  ),
-                ],
-
-                if (_editMode && selectedRoutes.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
-                    child: Row(children: [
-                      const Icon(Icons.drag_handle_rounded,
-                          size: 14, color: _C.outline),
-                      const SizedBox(width: 6),
-                      Text(_dragHint(lang),
-                          style: GoogleFonts.inter(
-                              fontSize: 11, color: _C.outline)),
-                    ]),
-                  ),
-
-                const SizedBox(height: 10),
-
-                // ── List ─────────────────────────────────────────────────
-                Expanded(
-                  child: routes.isEmpty
-                      ? _EmptyState(lang: lang)
-                      : selectedRoutes.isEmpty
-                          ? const SizedBox.shrink()
-                          : _editMode
-                              ? _buildReorderableList(
-                                  context, flow, lang, selectedRoutes)
-                              : _buildTimelineList(flow, lang),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
+  /// 화면 높이에 맞춰 시트가 멈출 자리를 정한다.
+  void _layOut(Size size, EdgeInsets safe) {
+    final chips = safe.top + 68;
+    final high = chips + 6;
+    final low = math.max(high + 80, size.height - _dockHeight(safe) - 128);
+    final middle = math.min(size.height * 0.48, low - 40);
+    final before = _tops[_snap];
+    _tops = {
+      _Snap.high: high,
+      _Snap.guide: math.max(high, math.min(middle, size.height - 500)),
+      _Snap.middle: math.max(high, middle),
+      _Snap.low: low,
+    };
+    // 화면을 돌리면 같은 높이의 새 자리로 옮긴다
+    if (!_slide.isAnimating && _sheetTop == before) _sheetTop = _tops[_snap];
+    final top = _sheetTop!;
+    _view.frame = Rect.fromLTRB(
+      0,
+      chips,
+      size.width,
+      math.max(chips + 70, top - (_playing ? 116 : 58)),
     );
   }
 
-  Widget _buildTimelineList(DayFlow flow, AppLanguage lang) {
-    final plan = flow.plan;
-    final suggestion = flow.suggestion;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 120),
-      children: [
-        ClearPathMap(
-          key: ValueKey(_selectedDateKey),
-          plan: plan,
-          forecasts: flow.forecasts,
-          lang: lang,
-          nameOf: (item) => _displayRouteName(item.route, lang),
-          onStopChanged: (stop) => setState(() => _currentStop = stop),
-        ),
-        const SizedBox(height: 14),
-        if (suggestion != null)
-          _SuggestionCard(
-            lang: lang,
-            suggestion: suggestion,
-            onApply: () => _applySuggestion(plan, suggestion),
-          ),
-        for (var i = 0; i < plan.length; i++)
-          _TimelineRow(
-            item: plan[i],
-            next: i + 1 < plan.length ? plan[i + 1] : null,
-            weather: weatherDuring(plan[i], flow.forecasts)?.condition,
-            index: i,
-            isCurrent: i == _currentStop,
-            total: plan.length,
-            lang: lang,
-            editMode: false,
-            onDelete: null,
-            onNavigate: () => _navigateRoute(plan[i].route),
-            onOpen: () => _useRoute(plan[i].route),
-          ),
-        if (flow.detours.isNotEmpty)
-          _DetourStrip(
-            lang: lang,
-            detours: flow.detours,
-            onAdd: (detour) => _addDetour(plan, detour),
-          ),
+  /// 화면 아래 탭이 차지하는 높이
+  static double _dockHeight(EdgeInsets safe) => safe.bottom + 90;
+
+  void _snapTo(_Snap snap) {
+    _snap = snap;
+    final target = _tops[snap];
+    if (target == null) return;
+    if (_view.still || _sheetTop == target) {
+      setState(() => _sheetTop = target);
+      _showOnMapNextFrame();
+      return;
+    }
+    _slideFrom = _sheetTop ?? target;
+    _slide.forward(from: 0);
+  }
+
+  void _moveSheet() {
+    final target = _tops[_snap]!;
+    final t = Curves.easeOutCubic.transform(_slide.value);
+    setState(() => _sheetTop = _slideFrom + (target - _slideFrom) * t);
+  }
+
+  void _dragSheet(DragUpdateDetails details) {
+    _slide.stop();
+    setState(() {
+      _pickedDetour = null;
+      _sheetTop = (_sheetTop! + details.delta.dy)
+          .clamp(_tops[_Snap.high]!, _tops[_Snap.low]!);
+    });
+  }
+
+  void _releaseSheet(DragEndDetails details) {
+    final landing = _sheetTop! + details.velocity.pixelsPerSecond.dy * 0.12;
+    final stops = _isFocused
+        ? const [_Snap.high, _Snap.guide, _Snap.low]
+        : const [_Snap.high, _Snap.middle, _Snap.low];
+    _snapTo(stops.reduce((a, b) =>
+        (_tops[a]! - landing).abs() <= (_tops[b]! - landing).abs() ? a : b));
+  }
+
+  /// 하루 대신 이동 하나나 순서 비교를 보고 있는지
+  bool get _isFocused => _leg != null || _comparing;
+
+  // ── 지도 ──
+
+  /// 시트가 자리를 잡은 뒤의 크기에 맞춘다.
+  void _showOnMapNextFrame() =>
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showOnMap());
+
+  /// 지금 보고 있는 것이 모두 들어오게 지도를 맞춘다.
+  void _showOnMap() {
+    if (!mounted) return;
+    final leg = _leg;
+    if (leg != null && leg + 1 < _plan.length) {
+      final trip = _plan[leg + 1].travel;
+      if (trip != null) {
+        return _view.show(trip.path, closest: 220, smallestKm: 0.5);
+      }
+    }
+    final opened =
+        _plan.where((item) => item.route.id == _openedId).firstOrNull;
+    if (opened?.point case final point?) {
+      return _view.show([point], closest: 17);
+    }
+    _view.show([
+      for (final item in _plan) ...[
+        if (item.point case final point?) point,
+        ...?item.travel?.path,
       ],
-    );
+    ]);
   }
 
-  Future<void> _applySuggestion(
-      List<DayPlanItem> plan, FlowSuggestion suggestion) async {
-    final before = [for (final item in plan) item.route.id];
-    final notifier = ref.read(savedRoutesProvider.notifier);
-    final lang = ref.read(appLanguageProvider);
-    await notifier.reorderVisitsOfDay(suggestion.ids);
+  Color _colorOf(DayPlanItem item) =>
+      _palette[_colors[item.route.id]! % _palette.length];
+
+  /// 새 일정에 이 날 아직 쓰지 않은 색을 준다.
+  void _assignColors(List<DayPlanItem> plan) {
+    final used = <int>{};
+    for (final item in plan) {
+      final id = item.route.id;
+      final color = _colors[id];
+      if (color != null && used.add(color)) continue;
+      final taken = {
+        ...used,
+        for (final other in plan)
+          if (_colors[other.route.id] case final color? when other != item)
+            color,
+      };
+      var next = 0;
+      while (taken.contains(next)) {
+        next++;
+      }
+      _colors[id] = next;
+      used.add(next);
+    }
+  }
+
+  // ── 열고 닫기 ──
+
+  void _openLeg(int leg) {
+    if (leg + 1 >= _plan.length || _plan[leg + 1].travel == null) return;
+    setState(() {
+      _leg = leg;
+      _openedId = null;
+      _pickedDetour = null;
+      _playing = false;
+    });
+    _rewind();
+    _snapTo(_Snap.guide);
+  }
+
+  /// 안쪽에 연 것을 하나 닫는다. 닫을 것이 없으면 false다.
+  bool _closeInner() {
+    final picked = _pickedDetour != null;
+    if (!picked && !_isFocused && !_playing && _openedId == null) return false;
+    final wasGuide = _isFocused || _playing;
+    setState(() {
+      _pickedDetour = null;
+      if (picked) return;
+      _leg = null;
+      _comparing = false;
+      _playing = false;
+      _stop = null;
+      _openedId = null;
+    });
+    if (!picked) {
+      wasGuide ? _snapTo(_Snap.middle) : _showOnMap();
+    }
+    return true;
+  }
+
+  void _toggle(DayPlanItem item) {
+    setState(() {
+      _pickedDetour = null;
+      _openedId = item.route.id == _openedId ? null : item.route.id;
+    });
+    _showOnMap();
+  }
+
+  void _openPlayer() {
+    final first = _plan.first.arrival;
+    final now = DateTime.now();
+    _time.value = DateUtils.isSameDay(now, first) && now.isAfter(first)
+        ? now
+        : first;
+    setState(() {
+      _playing = true;
+      _openedId = null;
+      _pickedDetour = null;
+    });
+    _snapTo(_Snap.low);
+  }
+
+  void _rewind() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  void _selectDay(DateTime day) {
+    setState(() {
+      _day = day;
+      _leg = null;
+      _comparing = false;
+      _playing = false;
+      _stop = null;
+      _openedId = null;
+      _pickedDetour = null;
+    });
+    _rewind();
+    if (_snap == _Snap.guide || _snap == _Snap.low) _snapTo(_Snap.middle);
+  }
+
+  // ── 고치기 ──
+
+  /// 고친 다음 되돌릴 수 있게 알린다.
+  Future<void> _edit(String message, Future<void> Function() change) async {
+    final before = ref.read(savedRoutesProvider).valueOrNull ?? const [];
+    final day = _day;
+    final routes = _routes;
+    final lang = _lang;
+    // 마지막 장소를 빼거나 옮겨도 보던 날에 머문다
+    if (day != null) _addedDays.add(day);
+    await change();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
-        content: Text(_reorderedLabel(lang)),
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(
+            16, 0, 16, _dockHeight(MediaQuery.paddingOf(context))),
+        content: Text(message, maxLines: 2, overflow: TextOverflow.ellipsis),
         action: SnackBarAction(
-          label: _undoLabel(lang),
-          onPressed: () => notifier.reorderVisitsOfDay(before),
+          label: undoLabel(lang),
+          onPressed: () {
+            routes.restore(before);
+            if (mounted) setState(() => _day = day);
+          },
         ),
       ));
   }
 
-  /// 앞 장소 바로 다음에 끼워 넣는다. 시각을 정하지 않은 날이면 새 장소도 정하지 않는다.
-  Future<void> _addDetour(List<DayPlanItem> plan, DetourSpot detour) async {
-    final before = plan[detour.afterIndex].route;
-    final day = before.savedAt;
-    final route = buildSavedRoute(
-      detour.ranked.spot,
-      null,
-      scheduledAt: hasVisitTime(before)
-          ? detour.arrival
-          : DateTime(day.year, day.month, day.day),
-    );
-    final ids = [for (final item in plan) item.route.id]
-      ..insert(detour.afterIndex + 1, route.id);
-    final notifier = ref.read(savedRoutesProvider.notifier);
-    await notifier.add(route);
-    await notifier.reorderVisitsOfDay(ids);
+  Future<void> _reorder(List<String> ids) =>
+      _edit(reorderedLabel(_lang), () => _routes.reorderVisitsOfDay(ids));
+
+  Future<void> _applySuggestion(FlowSuggestion suggestion) async {
+    _closeInner();
+    await _reorder(suggestion.ids);
   }
 
-  Widget _buildReorderableList(BuildContext context, DayFlow flow,
-      AppLanguage lang, List<SavedRoute> selectedRoutes) {
-    final plan = flow.plan;
-    return ReorderableListView.builder(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 120),
-      onReorderItem: (oldIndex, newIndex) {
-        // 이 목록은 선택한 날짜를 시간순으로 정렬한 것이라, 저장 목록의 순번과 다르다.
-        final ids = [for (final item in plan) item.route.id];
-        ids.insert(newIndex, ids.removeAt(oldIndex));
-        ref.read(savedRoutesProvider.notifier).reorderVisitsOfDay(ids);
-      },
-      proxyDecorator: (child, _, __) => Material(
-          color: Colors.transparent,
-          elevation: 10,
-          borderRadius: BorderRadius.circular(24),
-          child: child),
-      itemCount: plan.length,
-      itemBuilder: (ctx, i) => _TimelineRow(
-        key: ValueKey(plan[i].route.id),
-        item: plan[i],
-        next: i + 1 < plan.length ? plan[i + 1] : null,
-        weather: weatherDuring(plan[i], flow.forecasts)?.condition,
-        index: i,
-        total: plan.length,
-        lang: lang,
-        editMode: true,
-        onDelete: () =>
-            ref.read(savedRoutesProvider.notifier).remove(plan[i].route.id),
-        onNavigate: () => _navigateRoute(plan[i].route),
-        onOpen: () => _useRoute(plan[i].route),
+  Future<void> _addPlace({int? only}) async {
+    final day = _day!;
+    final picked = await showAddPlaceSheet(context, day: day, only: only);
+    if (picked != null) await _insert(picked);
+  }
+
+  Future<void> _insert(PickedPlace picked) async {
+    final (:spot, :detour) = picked;
+    final day = _day!;
+    final name = spotDisplayName(spot, _lang);
+    setState(() => _pickedDetour = null);
+    if (detour == null) {
+      return _edit(addedLabel(_lang, name),
+          () => _routes.add(buildSavedRoute(spot, null, scheduledAt: day)));
+    }
+    final plan = ref.read(dayFlowProvider(dayKeyOf(day))).plan;
+    if (!hasVisitTime(plan[detour.afterIndex].route)) {
+      // 시각을 정하지 않은 날이면 새 장소도 정하지 않고 순서만 맞춘다
+      final route = buildSavedRoute(spot, null, scheduledAt: day);
+      final ids = [for (final item in plan) item.route.id]
+        ..insert(detour.afterIndex + 1, route.id);
+      return _edit(addedLabel(_lang, name), () async {
+        await _routes.add(route);
+        await _routes.reorderVisitsOfDay(ids);
+      });
+    }
+    final route = buildSavedRoute(spot, null, scheduledAt: detour.arrival);
+    await _edit(
+      addedLabel(_lang, name),
+      () => _routes.updateDay(insertVisit(plan, route, detour.afterIndex,
+          choices: ref.read(tripChoicesProvider))),
+    );
+  }
+
+  Future<void> _changeTime(DayPlanItem item) async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(item.arrival),
+    );
+    if (picked == null) return;
+    final day = item.route.savedAt;
+    await _routes.reschedule(
+      item.route.id,
+      DateTime(day.year, day.month, day.day, picked.hour, picked.minute),
+    );
+  }
+
+  Future<DateTime?> _pickDate(DateTime initial) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return showDatePicker(
+      context: context,
+      initialDate: initial.isBefore(today) ? today : initial,
+      firstDate: today.subtract(const Duration(days: 1)),
+      lastDate: today.add(const Duration(days: 365)),
+    );
+  }
+
+  Future<void> _moveDay(DayPlanItem item) async {
+    final from = item.route.savedAt;
+    final picked = await _pickDate(from);
+    if (picked == null || DateUtils.isSameDay(picked, from)) return;
+    await _edit(
+      movedDayLabel(_lang, picked),
+      () => _routes.reschedule(
+        item.route.id,
+        DateTime(
+            picked.year, picked.month, picked.day, from.hour, from.minute),
       ),
     );
   }
 
-  void _useRoute(SavedRoute route) {
-    final spot = _spotFromRoute(route);
-    if (spot != null) {
-      ref.read(selectedSpotProvider.notifier).state = spot;
-      ref.read(tabIndexProvider.notifier).state = 1;
-    }
+  Future<void> _addDay() async {
+    final picked = await _pickDate(_day!.add(const Duration(days: 1)));
+    if (picked == null || !mounted) return;
+    final day = DateTime(picked.year, picked.month, picked.day);
+    _addedDays.add(day);
+    _selectDay(day);
   }
 
-  Future<void> _navigateRoute(SavedRoute route) async {
-    final lang = ref.read(appLanguageProvider);
-    final spot = kSpotById[route.spotId];
-    final lat = spot?.lat ?? route.lat;
-    final lng = spot?.lng ?? route.lng;
-    if (lat == null || lng == null) return;
-    final name = spot == null
-        ? _localizedRouteName(route, lang)
-        : spotDisplayName(spot, lang);
-    final appUri = Uri(scheme: 'kakaomap', host: 'route', queryParameters: {
+  void _showInfo(SavedRoute route) {
+    final spot = _spotOf(route);
+    if (spot != null) _openSpot(spot);
+  }
+
+  void _openSpot(Spot spot) {
+    ref.read(selectedSpotProvider.notifier).state = spot;
+    ref.read(tabIndexProvider.notifier).state = 1;
+  }
+
+  /// [from]에서 [to]까지 가는 대중교통 길을 카카오맵에서 연다.
+  Future<void> _openKakao(DayPlanItem to, {GeoPoint? from}) async {
+    final point = to.point;
+    if (point == null) return;
+    final (:lat, :lng) = point;
+    final name = _nameOf(to);
+    final app = Uri(scheme: 'kakaomap', host: 'route', queryParameters: {
+      if (from != null) 'sp': '${from.lat},${from.lng}',
       'ep': '$lat,$lng',
       'ename': name,
-      'by': 'PUBLICTRANSIT'
+      'by': 'PUBLICTRANSIT',
     });
-    final webUri = Uri.https('map.kakao.com', '/link/to/$name,$lat,$lng');
-    if (await canLaunchUrl(appUri)) {
-      await launchUrl(appUri, mode: LaunchMode.externalApplication);
-      return;
-    }
-    if (await canLaunchUrl(webUri)) {
-      await launchUrl(webUri, mode: LaunchMode.externalApplication);
-      return;
+    final web = Uri.https('map.kakao.com', '/link/to/$name,$lat,$lng');
+    for (final uri in [app, web]) {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(_navUnavailable(lang)),
-      backgroundColor: _C.primary,
-    ));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(kakaoUnavailableLabel(_lang))));
   }
 
-  // ignore: unused_element
-  Future<void> _rescheduleRoute(SavedRoute route) async {
-    final pickedDate = await showDatePicker(
-        context: context,
-        initialDate: route.savedAt,
-        firstDate: DateTime.now().subtract(const Duration(days: 1)),
-        lastDate: DateTime.now().add(const Duration(days: 365)));
-    if (pickedDate == null || !mounted) return;
-    final pickedTime = await showTimePicker(
-        context: context, initialTime: TimeOfDay.fromDateTime(route.savedAt));
-    if (pickedTime == null) return;
-    final scheduled = DateTime(pickedDate.year, pickedDate.month,
-        pickedDate.day, pickedTime.hour, pickedTime.minute);
-    await ref
-        .read(savedRoutesProvider.notifier)
-        .reschedule(route.id, scheduled);
-  }
-}
+  String _nameOf(DayPlanItem item) => _routeName(item.route, _lang);
 
-// ── Header ────────────────────────────────────────────────────────────────────
-
-class _Header extends StatelessWidget {
-  const _Header({
-    required this.lang,
-    required this.spotCount,
-    required this.editMode,
-    required this.hasRoutes,
-    required this.onToggleEdit,
-  });
-  final AppLanguage lang;
-  final int spotCount;
-  final bool editMode;
-  final bool hasRoutes;
-  final VoidCallback onToggleEdit;
+  // ── 화면 ──
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Text(
-                _routeLabel(lang).toUpperCase(),
-                style: GoogleFonts.inter(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.12 * 11,
-                  color: _C.ink2,
-                ),
-              ),
-              const Spacer(),
-              if (hasRoutes)
-                GestureDetector(
-                  onTap: onToggleEdit,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: editMode ? _C.primary : _C.surfaceLow,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: editMode ? _C.primary : _C.outlineV,
-                      ),
-                    ),
-                    child: Text(
-                      editMode ? 'DONE' : 'EDIT',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.12 * 11,
-                        color: editMode ? Colors.white : _C.ink2,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              // big spot count
-              RichText(
-                text: TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '$spotCount',
-                      style: GoogleFonts.montserrat(
-                        fontSize: 40,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.03 * 40,
-                        height: 1,
-                        color: _C.ink,
-                      ),
-                    ),
-                    TextSpan(
-                      text: '  ${_spotsWord(lang, spotCount)}',
-                      style: GoogleFonts.inter(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                        color: _C.ink2,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
+    final lang = ref.watch(appLanguageProvider);
+    final routes = ref.watch(savedRoutesProvider);
+    return Scaffold(
+      backgroundColor: const Color(0xFFBFE0E3),
+      // 장소를 검색하는 동안 지도와 시트가 눌리지 않게 한다
+      resizeToAvoidBottomInset: false,
+      body: routes.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (_, __) => const SizedBox.shrink(),
+        data: (routes) => _buildDay(context, routes, lang),
       ),
     );
   }
-}
 
-// ── Date Tab Bar ──────────────────────────────────────────────────────────────
+  /// 일정이 있는 날과 새로 추가한 날. 아무것도 없으면 오늘이다.
+  Map<DateTime, int> _daysOf(List<SavedRoute> routes) {
+    final counts = <DateTime, int>{for (final day in _addedDays) day: 0};
+    for (final route in routes) {
+      final at = route.savedAt;
+      final day = DateTime(at.year, at.month, at.day);
+      counts[day] = (counts[day] ?? 0) + 1;
+    }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    if (counts.isEmpty) counts[today] = 0;
+    final sorted = counts.keys.toList()..sort();
+    if (_day == null || !counts.containsKey(_day)) {
+      _day = sorted.lastWhere((day) => !day.isAfter(today),
+          orElse: () => sorted.first);
+    }
+    return {for (final day in sorted) day: counts[day]!};
+  }
 
-class _DateTabBar extends StatelessWidget {
-  const _DateTabBar({
-    required this.dateKeys,
-    required this.selected,
-    required this.onSelect,
-  });
-  final List<String> dateKeys;
-  final String? selected;
-  final void Function(String) onSelect;
+  Widget _buildDay(
+      BuildContext context, List<SavedRoute> routes, AppLanguage lang) {
+    final size = MediaQuery.sizeOf(context);
+    final safe = MediaQuery.paddingOf(context);
+    _view.still = MediaQuery.disableAnimationsOf(context);
+    final days = _daysOf(routes);
+    final day = _day!;
+    final flow = ref.watch(dayFlowProvider(dayKeyOf(day)));
+    final choices = ref.watch(tripChoicesProvider);
+    _plan = flow.plan;
+    _assignColors(flow.plan);
+    final suggestion = _liveSuggestion(flow);
+    if (suggestion == null) _comparing = false;
+    if (_leg case final leg? when leg + 1 >= flow.plan.length) _leg = null;
+    if (flow.plan.isEmpty) _playing = false;
+    _layOut(size, safe);
+    _showWhenChanged(flow, choices);
 
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 34,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        itemCount: dateKeys.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
-        itemBuilder: (ctx, i) {
-          final key = dateKeys[i];
-          final isSelected = key == selected;
-          return GestureDetector(
-            onTap: () => onSelect(key),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: isSelected ? _C.ink : _C.surfaceLow,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                DateFormat('M/d (E)').format(DateTime.parse(key)).toUpperCase(),
-                style: GoogleFonts.inter(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.02 * 11,
-                  color: isSelected ? _C.surface : _C.ink2,
-                ),
-              ),
+    final compared = _comparing
+        ? buildDayPlan(
+            reorderVisits(
+                [for (final item in flow.plan) item.route], suggestion!.ids),
+            kSpotById,
+            choices: choices,
+          )
+        : null;
+    final journey = _playing ? Journey(flow.plan) : null;
+    final detours = _isFocused || _playing
+        ? const <DetourSpot>[]
+        : flow.detours.take(7).toList();
+    final top = _sheetTop!;
+    final above = size.height - top + 8;
+    final showsControls = top > _tops[_Snap.high]! + 60 && !_playing;
+    final picked = detours
+        .where((detour) => detour.ranked.spot.id == _pickedDetour)
+        .firstOrNull;
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Semantics(
+            label: mapLabel(lang),
+            container: true,
+            child: DayMap(
+              view: _view,
+              scene: _sceneOf(flow, compared, journey, detours),
+              lang: lang,
+              time: _time,
+              onTapPin: (index) {
+                if (_isFocused || _playing) return;
+                _toggle(flow.plan[index]);
+                if (_snap == _Snap.low) _snapTo(_Snap.middle);
+              },
+              onTapLeg: (index) {
+                if (!_comparing) _openLeg(index);
+              },
+              onTapDetour: (index) => setState(
+                  () => _pickedDetour = detours[index].ranked.spot.id),
+              onTapEmpty: () => setState(() => _pickedDetour = null),
             ),
-          );
+          ),
+        ),
+        Positioned(
+          top: safe.top + 10,
+          left: 0,
+          right: 0,
+          child: _DayChips(
+            days: days,
+            selected: day,
+            lang: lang,
+            onSelect: _selectDay,
+            onAdd: _addDay,
+          ),
+        ),
+        if (picked != null)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: above,
+            child: _DetourCard(
+              detour: picked,
+              lang: lang,
+              onOpen: () => _openSpot(picked.ranked.spot),
+              onInsert: () =>
+                  _insert((spot: picked.ranked.spot, detour: picked)),
+            ),
+          )
+        else if (showsControls)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: above,
+            child: _MapControls(
+              lang: lang,
+              onPlay: flow.plan.isEmpty || _isFocused ? null : _openPlayer,
+              onFit: () {
+                setState(() => _openedId = null);
+                _showOnMap();
+              },
+              onZoom: _view.zoom,
+            ),
+          ),
+        if (journey != null && journey.stops.isNotEmpty)
+          Positioned(
+            left: 10,
+            right: 10,
+            bottom: above,
+            child: DayPlayer(
+              plan: flow.plan,
+              journey: journey,
+              forecasts: flow.forecasts,
+              colorOf: _colorOf,
+              nameOf: _nameOf,
+              lang: lang,
+              time: _time,
+              onStopChanged: (stop) => setState(() => _stop = stop),
+              onClose: _closeInner,
+            ),
+          ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: top,
+          height: size.height - top,
+          child: Material(
+            color: _paper,
+            elevation: 12,
+            shadowColor: const Color(0x401C1C18),
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(28)),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragUpdate: _dragSheet,
+                  onVerticalDragEnd: _releaseSheet,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 16, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            decoration: BoxDecoration(
+                              color: AppColors.separator,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                        _headerOf(flow, suggestion, lang),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _bodyOf(
+                      flow, suggestion, compared, choices, lang, safe),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 닫지 않은 순서 변경 제안
+  FlowSuggestion? _liveSuggestion(DayFlow flow) =>
+      _dismissed.contains(_orderKey(flow.plan)) ? null : flow.suggestion;
+
+  String _orderKey(List<DayPlanItem> plan) =>
+      [dayKeyOf(_day!), for (final item in plan) item.route.id].join('|');
+
+  /// 보고 있는 것이 달라졌을 때만 지도를 다시 맞춘다. 직접 끈 지도는 그대로 둔다.
+  void _showWhenChanged(DayFlow flow, TripChoices choices) {
+    final shown = '${_orderKey(flow.plan)} $_leg $_comparing ${choices.length} '
+        '${flow.plan.map((item) => item.travel?.minutes).join(',')}';
+    if (shown == _shown) return;
+    _shown = shown;
+    _showOnMapNextFrame();
+  }
+
+  MapScene _sceneOf(DayFlow flow, List<DayPlanItem>? compared,
+      Journey? journey, List<DetourSpot> detours) {
+    final plan = compared ?? flow.plan;
+    List<MapLeg> legsOf(List<DayPlanItem> plan) => [
+          for (final (index, item) in plan.indexed)
+            if (item.travel case final trip?)
+              MapLeg(index: index - 1, color: _colorOf(item), trip: trip),
+        ];
+    final leg = _leg;
+    return MapScene(
+      pins: [
+        for (final (index, item) in plan.indexed)
+          if (item.point case final point?)
+            MapPin(
+              index: index,
+              point: point,
+              name: _nameOf(item),
+              color: _colorOf(item),
+              isCurrent:
+                  item.route.id == _openedId || (_playing && index == _stop),
+              warns: needsAttention(item, flow.forecasts),
+            ),
+      ],
+      legs: legsOf(plan),
+      before: compared == null ? const [] : legsOf(flow.plan),
+      detours: [
+        for (final (index, detour) in detours.indexed)
+          MapDetour(
+            index: index,
+            point: (lat: detour.ranked.spot.lat, lng: detour.ranked.spot.lng),
+            name: spotDisplayName(detour.ranked.spot, _lang),
+            color: detour.ranked.spot.tags.contains('cafe')
+                ? const Color(0xFF96694A)
+                : detour.ranked.spot.isMeal
+                    ? const Color(0xFFC9602B)
+                    : const Color(0xFF5B8F63),
+            isPicked: detour.ranked.spot.id == _pickedDetour,
+          ),
+      ],
+      guide: leg == null
+          ? null
+          : switch (flow.plan[leg + 1]) {
+              DayPlanItem(:final travel?) && final item => (
+                  leg: leg,
+                  trip: travel,
+                  color: _colorOf(item)
+                ),
+              _ => null,
+            },
+      journey: journey,
+      forecasts: flow.forecasts,
+    );
+  }
+
+  Widget _headerOf(
+      DayFlow flow, FlowSuggestion? suggestion, AppLanguage lang) {
+    final plan = flow.plan;
+    final clock = DateFormat('HH:mm');
+    if (_leg case final leg?) {
+      final to = plan[leg + 1];
+      return _FocusHeader(
+        title: _nameOf(to),
+        note: '${clock.format(to.setOff!)} – ${clock.format(to.arrival)}',
+        trailing: durationLabel(lang, to.travel!.minutes),
+        color: _colorOf(to),
+        lang: lang,
+        onBack: _closeInner,
+      );
+    }
+    if (_comparing) {
+      return _FocusHeader(
+        title: reorderLabel(lang),
+        lang: lang,
+        onBack: _closeInner,
+      );
+    }
+    final travelMinutes =
+        plan.fold(0, (sum, item) => sum + (item.travel?.minutes ?? 0));
+    return _DayHeader(
+      title: plan.isEmpty
+          ? emptyDayLabel(lang)
+          : '${clock.format(plan.first.arrival)} – ${clock.format(plan.last.departure)}',
+      summary: plan.isEmpty
+          ? null
+          : daySummaryLabel(lang, plan.length, travelMinutes),
+      lang: lang,
+      onAdd: _addPlace,
+      onReorder: suggestion == null || _playing
+          ? null
+          : () {
+              setState(() {
+                _comparing = true;
+                _openedId = null;
+                _pickedDetour = null;
+              });
+              _rewind();
+              _snapTo(_Snap.guide);
+            },
+      onDismissReorder: () =>
+          setState(() => _dismissed.add(_orderKey(plan))),
+    );
+  }
+
+  Widget _bodyOf(
+    DayFlow flow,
+    FlowSuggestion? suggestion,
+    List<DayPlanItem>? compared,
+    TripChoices choices,
+    AppLanguage lang,
+    EdgeInsets safe,
+  ) {
+    final plan = flow.plan;
+    final bottom = _dockHeight(safe) + 14;
+    if (plan.isEmpty) {
+      return _EmptyDay(lang: lang, onAdd: _addPlace, bottomPadding: bottom);
+    }
+    if (compared != null) {
+      return OrderCompare(
+        suggestion: suggestion!,
+        plan: compared,
+        lang: lang,
+        colorOf: _colorOf,
+        nameOf: _nameOf,
+        controller: _scroll,
+        bottomPadding: bottom,
+        onKeep: _closeInner,
+        onApply: () => _applySuggestion(suggestion),
+      );
+    }
+    if (_leg case final leg?) {
+      final to = plan[leg + 1];
+      // 위치를 모르는 장소는 건너뛰고 그 앞에서 떠난다
+      final from = plan
+          .take(leg + 1)
+          .lastWhere((item) => item.point != null)
+          .point!;
+      final trips = findTrips(from, to.point!);
+      return LegGuide(
+        plan: plan,
+        leg: leg,
+        trips: trips,
+        chosen: math.min(choices[(from, to.point!)] ?? 0, trips.length - 1),
+        lang: lang,
+        colorOf: _colorOf,
+        nameOf: _nameOf,
+        controller: _scroll,
+        bottomPadding: bottom,
+        onSelectLeg: _openLeg,
+        onChoose: (index) => ref.read(tripChoicesProvider.notifier).state = {
+          ...choices,
+          (from, to.point!): index,
         },
+        onShow: (path) => path.length == 1
+            ? _view.show(path, closest: 150, smallestKm: 0.9)
+            : _view.show(path, closest: 220, smallestKm: 0.3),
+        onOpenKakao: () => _openKakao(to, from: from),
+      );
+    }
+    if (_playing) {
+      final item = plan[(_stop ?? 0).clamp(0, plan.length - 1)];
+      return _NowAtCard(
+        item: item,
+        weather: weatherDuring(item, flow.forecasts)?.condition,
+        name: _nameOf(item),
+        color: _colorOf(item),
+        lang: lang,
+        bottomPadding: bottom,
+      );
+    }
+    return PlanList(
+      plan: plan,
+      forecasts: flow.forecasts,
+      lang: lang,
+      colorOf: _colorOf,
+      nameOf: _nameOf,
+      openedId: _openedId,
+      controller: _scroll,
+      bottomPadding: bottom,
+      onToggle: _toggle,
+      onReorder: _reorder,
+      onOpenLeg: _openLeg,
+      onFillGap: (index) => _addPlace(only: index),
+      actions: PlanActions(
+        onChangeTime: _changeTime,
+        onChangeStay: (item, minutes) =>
+            _routes.setStay(item.route.id, minutes),
+        onMoveDay: _moveDay,
+        onInfo: (item) => _showInfo(item.route),
+        onDirections: _openKakao,
+        onRemove: (item) => _edit(removedLabel(lang, _nameOf(item)),
+            () => _routes.remove(item.route.id)),
       ),
     );
   }
 }
 
-// ── Timeline Row ──────────────────────────────────────────────────────────────
-
-class _TimelineRow extends StatelessWidget {
-  const _TimelineRow({
-    super.key,
-    required this.item,
-    required this.next,
-    required this.weather,
-    required this.index,
-    required this.total,
+class _DayChips extends StatelessWidget {
+  const _DayChips({
+    required this.days,
+    required this.selected,
     required this.lang,
-    required this.editMode,
-    this.isCurrent = false,
-    required this.onDelete,
-    required this.onNavigate,
-    required this.onOpen,
-  });
-
-  final DayPlanItem item;
-  final DayPlanItem? next;
-
-  /// 머무는 동안의 날씨. 예보가 없는 날이면 null이다.
-  final WeatherCondition? weather;
-  final int index;
-  final int total;
-  final AppLanguage lang;
-  final bool editMode;
-
-  /// 지도에서 보고 있는 시각의 장소인지
-  final bool isCurrent;
-  final VoidCallback? onDelete;
-  final VoidCallback onNavigate;
-  final VoidCallback onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    final route = item.route;
-    final isFirst = index == 0;
-    final isLast = index == total - 1;
-    final dotColor = isFirst ? _C.tertiary : _C.surface;
-    final travel = next?.travel;
-    final weather = this.weather;
-    final hours = kSpotById[route.spotId]?.hours ?? '';
-    // 비를 맞는 곳에 비가 오면 눈에 띄게 한다
-    final wet = item.isOutdoor == true && (weather?.isBad ?? false);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── index column ─────────────────────────────────────
-          SizedBox(
-            width: 32,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                '${index + 1}',
-                textAlign: TextAlign.center,
-                style: GoogleFonts.jetBrainsMono(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: _C.ink,
-                ),
-              ),
-            ),
-          ),
-
-          const SizedBox(width: 10),
-
-          // ── dot + vertical line ───────────────────────────────
-          SizedBox(
-            width: 22,
-            child: Column(
-              children: [
-                const SizedBox(height: 10),
-                Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: dotColor,
-                    border: Border.all(color: _C.primary, width: 2),
-                  ),
-                ),
-                if (!isLast)
-                  Container(
-                    width: 2,
-                    height: travel == null ? 82 : 108,
-                    margin: const EdgeInsets.only(top: 2),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          _C.outlineV,
-                          _C.outlineV.withValues(alpha: 0.3),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-
-          const SizedBox(width: 10),
-
-          // ── card ──────────────────────────────────────────────
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                GestureDetector(
-                  onTap: editMode ? null : onOpen,
-                  child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 14),
-                    decoration: BoxDecoration(
-                      color:
-                          isCurrent ? const Color(0xFFFFECE3) : _C.surfaceLow,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Row(
-                      children: [
-                        // drag handle (edit mode only)
-                        if (editMode)
-                          ReorderableDragStartListener(
-                            index: index,
-                            child: Container(
-                              width: 28,
-                              height: 90,
-                              decoration: const BoxDecoration(
-                                color: _C.surfaceCt,
-                                borderRadius: BorderRadius.horizontal(
-                                    left: Radius.circular(24)),
-                              ),
-                              child: const Icon(Icons.drag_indicator_rounded,
-                                  size: 16, color: _C.outline),
-                            ),
-                          ),
-
-                        // photo
-                        ClipRRect(
-                          borderRadius: BorderRadius.only(
-                            topLeft: Radius.circular(editMode ? 0 : 24),
-                            bottomLeft: Radius.circular(editMode ? 0 : 24),
-                          ),
-                          child: SizedBox(
-                            width: 72,
-                            height: 90,
-                            child: route.photoUrl != null
-                                ? Image.network(
-                                    route.photoUrl!,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) =>
-                                        _PhotoFallback(route: route),
-                                  )
-                                : _PhotoFallback(route: route),
-                          ),
-                        ),
-
-                        // info
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 12, 40, 12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _displayRouteName(route, lang),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.montserrat(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: -0.01 * 15,
-                                    color: _C.ink,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  _categoryText(route, lang),
-                                  style: GoogleFonts.inter(
-                                      fontSize: 11, color: _C.ink2),
-                                ),
-                                const SizedBox(height: 8),
-                                // 좁거나 글씨가 크면 도착 날씨를 다음 줄에 적는다
-                                Wrap(
-                                  spacing: 7,
-                                  runSpacing: 2,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text(
-                                      DateFormat('HH:mm').format(item.arrival),
-                                      style: GoogleFonts.jetBrainsMono(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                          color: _C.ink),
-                                    ),
-                                    if (weather != null)
-                                      Icon(weatherIcon(weather),
-                                          size: 13,
-                                          semanticLabel:
-                                              weatherLabelFor(lang, weather),
-                                          color: wet
-                                              ? _C.tertiary
-                                              : _C.outline),
-                                    if (wet || hours.isNotEmpty)
-                                      Text(
-                                        wet
-                                            ? arrivalWeatherLabel(
-                                                lang, weather!)
-                                            : hours,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.jetBrainsMono(
-                                            fontSize: 10,
-                                            color: wet
-                                                ? _C.tertiary
-                                                : _C.outline),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // delete button — bottom right (edit mode only)
-                  if (editMode)
-                    Positioned(
-                      bottom: 24,
-                      right: 10,
-                      child: GestureDetector(
-                        onTap: onDelete,
-                        child: Container(
-                          width: 26,
-                          height: 26,
-                          decoration: const BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Color(0xFFBA1A1A),
-                          ),
-                          child: const Icon(Icons.close_rounded,
-                              size: 14, color: Colors.white),
-                        ),
-                      ),
-                    ),
-                  // nav button — bottom right (normal mode only)
-                  if (!editMode)
-                    Positioned(
-                      bottom: 24,
-                      right: 10,
-                      child: GestureDetector(
-                        onTap: onNavigate,
-                        child: Container(
-                          width: 26,
-                          height: 26,
-                          decoration: const BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: _C.primaryC,
-                          ),
-                          child: const Icon(Icons.near_me_rounded,
-                              size: 13, color: _C.onPrimaryC),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-                ),
-                if (travel != null)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4, bottom: 10),
-                    child: Row(
-                      children: [
-                        Icon(travelIcon(travel), size: 14, color: _C.outline),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            travelLabel(lang, travel),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.inter(
-                                fontSize: 11.5, color: _C.ink2),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  static String _categoryText(SavedRoute route, AppLanguage lang) {
-    final tags =
-        kSpotById[route.spotId]?.tags.map((t) => t.toLowerCase()).toSet() ??
-            {};
-    if (tags.isEmpty && route.isMeal) {
-      return switch (lang) {
-        AppLanguage.ko => '음식점·카페',
-        AppLanguage.en => 'Food & café',
-        AppLanguage.ja => '飲食店・カフェ',
-        AppLanguage.zh => '餐饮',
-      };
-    }
-    if (tags.contains('restaurant')) {
-      return switch (lang) {
-        AppLanguage.ko => '음식점',
-        AppLanguage.en => 'Restaurant',
-        AppLanguage.ja => 'レストラン',
-        AppLanguage.zh => '餐厅',
-      };
-    }
-    if (tags.contains('cafe')) {
-      return switch (lang) {
-        AppLanguage.ko => '카페',
-        AppLanguage.en => 'Café',
-        AppLanguage.ja => 'カフェ',
-        AppLanguage.zh => '咖啡厅',
-      };
-    }
-    if (tags.contains('oreum') || tags.contains('오름')) {
-      return switch (lang) {
-        AppLanguage.ko => '오름',
-        AppLanguage.en => 'Oreum',
-        AppLanguage.ja => '오름',
-        AppLanguage.zh => '山丘',
-      };
-    }
-    return switch (lang) {
-      AppLanguage.ko => '관광지',
-      AppLanguage.en => 'Attraction',
-      AppLanguage.ja => '観光地',
-      AppLanguage.zh => '景点',
-    };
-  }
-}
-
-class _PhotoFallback extends StatelessWidget {
-  const _PhotoFallback({required this.route});
-  final SavedRoute route;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: _C.surfaceCt,
-      alignment: Alignment.center,
-      child: Text(route.spotEmoji, style: const TextStyle(fontSize: 26)),
-    );
-  }
-}
-
-// ── Suggestions ───────────────────────────────────────────────────────────────
-
-class _SuggestionCard extends StatelessWidget {
-  const _SuggestionCard({
-    required this.lang,
-    required this.suggestion,
-    required this.onApply,
-  });
-
-  final AppLanguage lang;
-  final FlowSuggestion suggestion;
-  final VoidCallback onApply;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-      decoration: BoxDecoration(
-        color: _C.primaryC,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            _suggestionTitle(lang),
-            style: GoogleFonts.inter(
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-              color: _C.onPrimaryC,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            suggestionLabel(lang, suggestion),
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              height: 1.5,
-              color: _C.onPrimaryC,
-            ),
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: onApply,
-            style: FilledButton.styleFrom(
-              backgroundColor: _C.primary,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(0, 44),
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-            ),
-            child: Text(_applyLabel(lang)),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DetourStrip extends StatelessWidget {
-  const _DetourStrip({
-    required this.lang,
-    required this.detours,
+    required this.onSelect,
     required this.onAdd,
   });
 
+  /// 날짜와 그날 가는 곳의 수
+  final Map<DateTime, int> days;
+  final DateTime selected;
   final AppLanguage lang;
-  final List<DetourSpot> detours;
-  final ValueChanged<DetourSpot> onAdd;
+  final ValueChanged<DateTime> onSelect;
+  final VoidCallback onAdd;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 12),
-        Text(
-          _detourTitle(lang),
-          style: GoogleFonts.inter(
-            fontSize: 15,
-            fontWeight: FontWeight.w800,
-            color: _C.ink,
+  Widget build(BuildContext context) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.15,
+          child: Row(
+            children: [
+              for (final MapEntry(key: day, value: count) in days.entries) ...[
+                _chip(day, count),
+                const SizedBox(width: 6),
+              ],
+              IconButton.filled(
+                onPressed: onAdd,
+                tooltip: addDayLabel(lang),
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: AppColors.text1,
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 21),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 10),
-        for (final detour in detours)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
+      );
+
+  Widget _chip(DateTime day, int count) {
+    final isSelected = day == selected;
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      child: Material(
+        color: isSelected ? AppColors.text1 : Colors.white,
+        elevation: 2,
+        shadowColor: const Color(0x401C1C18),
+        borderRadius: BorderRadius.circular(17),
+        child: InkWell(
+          onTap: () => onSelect(day),
+          borderRadius: BorderRadius.circular(17),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  dateLabel(lang, day),
+                  style: GoogleFonts.inter(
+                    fontSize: 14,
+                    height: 1.25,
+                    fontWeight: FontWeight.w800,
+                    color: isSelected ? Colors.white : AppColors.text1,
+                  ),
+                ),
+                Text(
+                  dayCountLabel(lang, day, count),
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    height: 1.3,
+                    color: isSelected ? AppColors.surfaceDim : AppColors.text2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MapControls extends StatelessWidget {
+  const _MapControls({
+    required this.lang,
+    required this.onPlay,
+    required this.onFit,
+    required this.onZoom,
+  });
+
+  final AppLanguage lang;
+
+  /// 이어 볼 하루가 없으면 null이고 단추를 숨긴다.
+  final VoidCallback? onPlay;
+  final VoidCallback onFit;
+  final ValueChanged<double> onZoom;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Expanded(
+            child: onPlay == null
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.icon(
+                      onPressed: onPlay,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: AppColors.text1,
+                        elevation: 3,
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.fromLTRB(12, 0, 16, 0),
+                        textStyle: GoogleFonts.inter(
+                            fontSize: 14, fontWeight: FontWeight.w700),
+                      ),
+                      icon: const Icon(Icons.play_arrow_rounded,
+                          size: 22, color: Color(0xFFE4570C)),
+                      label: Text(viewDayLabel(lang), maxLines: 1),
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 8),
+          _button(Icons.fit_screen_rounded, fitMapLabel(lang), onFit),
+          const SizedBox(width: 6),
+          _button(Icons.remove_rounded, zoomOutLabel(lang),
+              () => onZoom(1 / 1.7)),
+          const SizedBox(width: 6),
+          _button(Icons.add_rounded, zoomInLabel(lang), () => onZoom(1.7)),
+        ],
+      );
+
+  static Widget _button(IconData icon, String label, VoidCallback onPressed) =>
+      IconButton.filled(
+        onPressed: onPressed,
+        tooltip: label,
+        style: IconButton.styleFrom(
+          backgroundColor: Colors.white,
+          foregroundColor: AppColors.text1,
+          elevation: 3,
+          minimumSize: const Size(44, 44),
+          padding: EdgeInsets.zero,
+        ),
+        icon: Icon(icon, size: 21),
+      );
+}
+
+/// 지도에서 누른 들를 곳
+class _DetourCard extends StatelessWidget {
+  const _DetourCard({
+    required this.detour,
+    required this.lang,
+    required this.onOpen,
+    required this.onInsert,
+  });
+
+  final DetourSpot detour;
+  final AppLanguage lang;
+  final VoidCallback onOpen;
+  final VoidCallback onInsert;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white,
+        elevation: 6,
+        shadowColor: const Color(0x401C1C18),
+        borderRadius: BorderRadius.circular(22),
+        child: InkWell(
+          onTap: onOpen,
+          borderRadius: BorderRadius.circular(22),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 9, 12, 9),
             child: Row(
               children: [
-                SizedBox(
-                  width: 56,
-                  child: AppSpotImage(
-                      spot: detour.ranked.spot, height: 56, borderRadius: 16),
-                ),
-                const SizedBox(width: 12),
+                SpotThumb(detour.ranked.spot, size: 52),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -930,76 +1080,292 @@ class _DetourStrip extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.inter(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: _C.ink,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.text1,
                         ),
                       ),
-                      const SizedBox(height: 3),
                       Text(
-                        _detourLabel(lang, detour),
-                        maxLines: 1,
+                        detourLabel(
+                            lang, detour.afterIndex + 1, detour.extraMinutes),
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style:
-                            GoogleFonts.inter(fontSize: 12, color: _C.ink2),
+                        style: GoogleFonts.inter(
+                            fontSize: 13, color: AppColors.text2),
                       ),
                     ],
                   ),
                 ),
-                IconButton(
-                  onPressed: () => onAdd(detour),
-                  tooltip: tr(lang, 'add'),
-                  color: _C.primary,
-                  icon: const Icon(Icons.add_circle_rounded),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: onInsert,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                  ),
+                  child: Text(insertLabel(lang)),
                 ),
               ],
             ),
           ),
-      ],
-    );
-  }
+        ),
+      );
 }
 
-// ── Empty State ───────────────────────────────────────────────────────────────
+class _DayHeader extends StatelessWidget {
+  const _DayHeader({
+    required this.title,
+    required this.summary,
+    required this.lang,
+    required this.onAdd,
+    required this.onReorder,
+    required this.onDismissReorder,
+  });
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.lang});
+  final String title;
+  final String? summary;
   final AppLanguage lang;
+  final VoidCallback onAdd;
+
+  /// 권할 순서가 없으면 null이다.
+  final VoidCallback? onReorder;
+  final VoidCallback onDismissReorder;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                // 시각은 줄여 적으면 읽을 수 없어 글씨를 줄인다
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    style: GoogleFonts.montserrat(
+                      fontSize: 20,
+                      letterSpacing: -0.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.text1,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: onAdd,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 42),
+                  padding: const EdgeInsets.fromLTRB(10, 0, 14, 0),
+                  textStyle: GoogleFonts.inter(
+                      fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 19),
+                label: Text(
+                  addPlaceLabel(lang),
+                  textScaler: MediaQuery.textScalerOf(context)
+                      .clamp(maxScaleFactor: 1.2),
+                ),
+              ),
+            ],
+          ),
+          if (summary case final summary?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    summary,
+                    style: GoogleFonts.inter(
+                        fontSize: 13.5, color: AppColors.text2),
+                  ),
+                  if (onReorder != null) _reorderPill(),
+                ],
+              ),
+            ),
+        ],
+      );
+
+  Widget _reorderPill() => Material(
+        color: AppColors.greenBg,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InkWell(
+              onTap: onReorder,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.swap_vert_rounded,
+                        size: 17, color: AppColors.accent),
+                    const SizedBox(width: 4),
+                    Text(
+                      reorderLabel(lang),
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Tooltip(
+              message: dismissReorderLabel(lang),
+              child: InkWell(
+                onTap: onDismissReorder,
+                child: const Padding(
+                  padding: EdgeInsets.fromLTRB(8, 9, 12, 9),
+                  child: Icon(Icons.close_rounded,
+                      size: 16, color: AppColors.accent),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+/// 이동 안내나 순서 비교를 볼 때의 머리글
+class _FocusHeader extends StatelessWidget {
+  const _FocusHeader({
+    required this.title,
+    required this.lang,
+    required this.onBack,
+    this.note,
+    this.trailing,
+    this.color = AppColors.text1,
+  });
+
+  final String title;
+  final String? note;
+  final String? trailing;
+  final Color color;
+  final AppLanguage lang;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          IconButton(
+            onPressed: onBack,
+            tooltip: backLabel(lang),
+            color: AppColors.text1,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.montserrat(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.text1,
+                  ),
+                ),
+                if (note case final note?)
+                  Text(
+                    note,
+                    style:
+                        GoogleFonts.inter(fontSize: 13, color: AppColors.text2),
+                  ),
+              ],
+            ),
+          ),
+          if (trailing case final trailing?) ...[
+            const SizedBox(width: 10),
+            Text(
+              trailing,
+              style: GoogleFonts.montserrat(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+          ],
+        ],
+      );
+}
+
+/// 하루를 이어 보는 동안 시간표 대신 지금 있는 곳만 보여 준다.
+class _NowAtCard extends StatelessWidget {
+  const _NowAtCard({
+    required this.item,
+    required this.weather,
+    required this.name,
+    required this.color,
+    required this.lang,
+    required this.bottomPadding,
+  });
+
+  final DayPlanItem item;
+  final WeatherCondition? weather;
+  final String name;
+  final Color color;
+  final AppLanguage lang;
+  final double bottomPadding;
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 40),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+    final clock = DateFormat('HH:mm');
+    final weather = this.weather;
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, bottomPadding),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceLow,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
           children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                  color: _C.surfaceLow,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: _C.outlineV, width: 1.5)),
-              child:
-                  const Icon(Icons.map_outlined, size: 32, color: _C.outline),
+            PlaceThumb(
+              url: item.route.photoUrl,
+              emoji: item.route.spotEmoji,
+              category: item.route.category,
+              isMeal: item.route.isMeal,
+              size: 58,
             ),
-            const SizedBox(height: 20),
-            Text(
-              _emptyTitle(lang),
-              textAlign: TextAlign.center,
-              style: GoogleFonts.montserrat(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.02 * 18,
-                color: _C.ink,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${item.order}. $name',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: color,
+                    ),
+                  ),
+                  Text(
+                    [
+                      '${clock.format(item.arrival)} – ${clock.format(item.departure)}',
+                      if (weather != null) weatherLabelFor(lang, weather),
+                    ].join(', '),
+                    style:
+                        GoogleFonts.inter(fontSize: 13.5, color: AppColors.text2),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _emptySub(lang),
-              textAlign: TextAlign.center,
-              style: GoogleFonts.inter(fontSize: 13, color: _C.ink2),
             ),
           ],
         ),
@@ -1008,13 +1374,49 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────────
+class _EmptyDay extends StatelessWidget {
+  const _EmptyDay({
+    required this.lang,
+    required this.onAdd,
+    required this.bottomPadding,
+  });
 
-Spot? _spotFromRoute(SavedRoute route) {
+  final AppLanguage lang;
+  final VoidCallback onAdd;
+  final double bottomPadding;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(24, 24, 24, bottomPadding),
+        child: Column(
+          children: [
+            Text(
+              emptyDayHint(lang),
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(
+                  fontSize: 15, height: 1.45, color: AppColors.text2),
+            ),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: onAdd,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.accent,
+                minimumSize: const Size(0, 48),
+                side: const BorderSide(color: AppColors.separator),
+              ),
+              icon: const Icon(Icons.search_rounded, size: 19),
+              label: Text(searchPlaceLabel(lang)),
+            ),
+          ],
+        ),
+      );
+}
+
+/// 저장된 일정을 장소 화면에서 열 수 있는 장소로 되돌린다. 위치를 모르면 null이다.
+Spot? _spotOf(SavedRoute route) {
   final local = kSpotById[route.spotId];
   if (local != null) return local;
-  final lat = route.lat;
-  final lng = route.lng;
+  final (lat, lng) = (route.lat, route.lng);
   if (lat == null || lng == null) return null;
   return Spot(
     id: route.spotId,
@@ -1038,102 +1440,10 @@ Spot? _spotFromRoute(SavedRoute route) {
   )..photoUrl = route.photoUrl;
 }
 
-String _localizedRouteName(SavedRoute route, AppLanguage lang) {
+String _routeName(SavedRoute route, AppLanguage lang) {
+  final spot = kSpotById[route.spotId];
+  if (spot != null) return spotDisplayName(spot, lang);
   final source =
       route.koreanName?.isNotEmpty == true ? route.koreanName! : route.spotName;
   return localizeKoreanTourText(source, lang, titleCase: true);
 }
-
-String _displayRouteName(SavedRoute route, AppLanguage lang) {
-  final spot = kSpotById[route.spotId];
-  if (spot != null) return spotDisplayName(spot, lang);
-  return _localizedRouteName(route, lang);
-}
-
-String _routeLabel(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '여정',
-      AppLanguage.en => 'Route',
-      AppLanguage.ja => 'ルート',
-      AppLanguage.zh => '路线',
-    };
-
-String _spotsWord(AppLanguage lang, int n) => switch (lang) {
-      AppLanguage.ko => '곳',
-      AppLanguage.en => n == 1 ? 'spot' : 'spots',
-      AppLanguage.ja => 'ヶ所',
-      AppLanguage.zh => '处',
-    };
-
-String _dragHint(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '길게 눌러 드래그해서 순서를 바꾸세요',
-      AppLanguage.en => 'Long-press to drag and reorder',
-      AppLanguage.ja => '長押しでドラッグして並べ替え',
-      AppLanguage.zh => '长按拖动以调整顺序',
-    };
-
-String _suggestionTitle(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '순서를 바꾸면 더 좋아요',
-      AppLanguage.en => 'A better order for this day',
-      AppLanguage.ja => '順番を変えるともっと楽です',
-      AppLanguage.zh => '换个顺序更合适',
-    };
-
-String _applyLabel(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '이 순서로 바꾸기',
-      AppLanguage.en => 'Use this order',
-      AppLanguage.ja => 'この順番にする',
-      AppLanguage.zh => '使用此顺序',
-    };
-
-String _reorderedLabel(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '순서를 바꿨어요. 방문 시각은 그대로예요.',
-      AppLanguage.en => 'Order changed. Visit times stay the same.',
-      AppLanguage.ja => '順番を変えました。訪問時刻はそのままです。',
-      AppLanguage.zh => '已调整顺序，到访时间不变。',
-    };
-
-String _undoLabel(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '되돌리기',
-      AppLanguage.en => 'Undo',
-      AppLanguage.ja => '元に戻す',
-      AppLanguage.zh => '撤销',
-    };
-
-String _detourTitle(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '가는 길에 들를 만한 곳',
-      AppLanguage.en => 'Worth a stop on the way',
-      AppLanguage.ja => '途中で寄れる場所',
-      AppLanguage.zh => '顺路可去的地方',
-    };
-
-String _detourLabel(AppLanguage lang, DetourSpot detour) {
-  final order = detour.afterIndex + 1;
-  final minutes = detour.extraMinutes;
-  return switch (lang) {
-    AppLanguage.ko => '$order번 다음, 이동 약 $minutes분 추가',
-    AppLanguage.en => 'After stop $order, about $minutes min extra',
-    AppLanguage.ja => '$order番の次、移動は約$minutes分増',
-    AppLanguage.zh => '第$order站之后，路程约增加$minutes分钟',
-  };
-}
-
-String _navUnavailable(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '카카오맵을 열 수 없습니다.',
-      AppLanguage.en => 'Kakao Map could not be opened.',
-      AppLanguage.ja => 'Kakao Mapを開けませんでした。',
-      AppLanguage.zh => '无法打开 Kakao Map。',
-    };
-
-String _emptyTitle(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '아직 비어있어요',
-      AppLanguage.en => 'Empty for now',
-      AppLanguage.ja => 'まだ空です',
-      AppLanguage.zh => '尚为空',
-    };
-
-String _emptySub(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => 'Move 탭에서 관광지를 추가해보세요',
-      AppLanguage.en => 'Add spots from the Move tab',
-      AppLanguage.ja => '移動タブからスポットを追加',
-      AppLanguage.zh => '从移动页添加景点',
-    };
