@@ -60,6 +60,37 @@ class TourPlace {
     ].any(searchable.contains);
   }
 
+  /// 비가 와도 둘러볼 수 있는 관광지인지. TourAPI에는 실내 여부가 없어 이름으로 가린다.
+  bool get looksIndoor {
+    final name = title.toLowerCase();
+    return const [
+      '박물관',
+      '미술관',
+      '전시',
+      '기념관',
+      '뮤지엄',
+      '갤러리',
+      '아쿠아',
+      '동굴',
+      '실내',
+      'museum',
+      'gallery',
+      'aquarium',
+      'aqua',
+      'cave',
+      'lava tube',
+      'exhibition',
+      '博物館',
+      '美術館',
+      '水族館',
+      '洞窟',
+      '博物馆',
+      '美术馆',
+      '水族馆',
+      '洞穴',
+    ].any(name.contains);
+  }
+
   factory TourPlace.fromApi(Map<String, dynamic> m) {
     final thumb = _httpsImageUrl(m['firstimage2']?.toString() ?? '');
     final orig = _httpsImageUrl(m['firstimage']?.toString() ?? '');

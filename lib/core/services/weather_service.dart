@@ -1,14 +1,14 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
-import 'package:flutter/material.dart' show Color;
+
 import '../constants/api_keys.dart';
+import '../models/forecast.dart';
 import '../models/weather.dart' as model;
-import '../models/spot.dart';
-import 'cache_service.dart';
-import '../utils/weather_utils.dart';
 import '../utils/kma_forecast.dart';
 import '../utils/weather_themes.dart';
+import '../utils/weather_utils.dart';
 import 'api_http.dart';
+import 'cache_service.dart';
 
 class WeatherService {
   static final _dio = Dio(BaseOptions(
@@ -18,102 +18,63 @@ class WeatherService {
     responseType: ResponseType.json,
   ));
 
-  static Future<model.WeatherData> fetchWeather(SpotRegion region) async {
-    final cacheKey = 'weather:${region.name}';
-    final cached = await CacheService.get<model.WeatherData>(
-        cacheKey, CacheService.tenMin, _fromJson);
-    if (cached != null) return cached;
+  /// [zone]의 시간별 예보. 새 발표가 나온 뒤에만 다시 받고, 받지 못하면 지난 발표를 쓴다.
+  static Future<ZoneForecast?> fetchForecast(WeatherZone zone) async {
+    final cacheKey = 'forecast:${zone.name}';
+    final base = kmaBaseDateTime(kstNow());
+    final issued = '${base['date']}${base['time']}';
+    final saved = await CacheService.getStale<ZoneForecast>(
+        cacheKey, ZoneForecast.fromJson);
+    if (saved != null && saved.issued == issued) return saved;
 
-    final grid = (region == SpotRegion.jejuCity)
-        ? {'nx': 53, 'ny': 38}
-        : {'nx': 52, 'ny': 33};
-    final kst = kstNow();
-    final kmaTime = kmaBaseDateTime(kst);
-
+    final grid = kmaGrid(zone.lat, zone.lng);
     try {
       // Use the decoded service key and let Uri encode it exactly once.
       final uri = Uri.https('apis.data.go.kr',
           '/1360000/VilageFcstInfoService_2.0/getVilageFcst', {
         'serviceKey': ApiKeys.weatherServiceKey,
         'pageNo': '1',
-        'numOfRows': '100',
+        // 한 시각에 열두 항목이라 사흘 남짓이 담긴다
+        'numOfRows': '1000',
         'dataType': 'JSON',
-        'base_date': kmaTime['date'],
-        'base_time': kmaTime['time'],
-        'nx': grid['nx'].toString(),
-        'ny': grid['ny'].toString(),
+        'base_date': base['date'],
+        'base_time': base['time'],
+        'nx': '${grid.nx}',
+        'ny': '${grid.ny}',
       });
 
       final res = await ApiHttp.getUri(_dio, uri);
       final body = res.data?['response']?['body'];
       final itemsWrapper = body?['items'];
-
       if (itemsWrapper is! Map) throw Exception('No items in response');
+      final hours = hourlyForecast((itemsWrapper['item'] as List?) ?? []);
+      if (hours.isEmpty) throw Exception('No forecast in response');
 
-      final items = (itemsWrapper['item'] as List?) ?? [];
-      final result = _parseItems(items, kst, detectTimeOfDay());
-
-      await CacheService.set(cacheKey, _toJson(result));
-      return result;
+      final forecast = ZoneForecast(
+          issued: issued, fetchedAt: DateTime.now(), hours: hours);
+      await CacheService.set(cacheKey, forecast.toJson());
+      return forecast;
     } catch (e) {
       debugPrint('Weather API Error: $e');
-      return (await CacheService.getStale<model.WeatherData>(
-              cacheKey, _fromJson)) ??
-          _fallbackWeather(detectTimeOfDay());
+      return saved;
     }
   }
 
-  static model.WeatherData _parseItems(
-      List items, DateTime kst, model.TimeOfDay timeOfDay) {
-    final forecast = forecastAt(items, kst);
-    final wsd = double.tryParse(forecast['WSD'] ?? '') ?? 0;
-    final condition =
-        classifyWeather(forecast['PTY'] ?? '0', wsd, forecast['SKY'] ?? '1');
-    final theme = getWeatherTheme(condition, timeOfDay);
+  /// [forecast]에서 지금 날씨를 꺼낸다. 지금 시각의 예보가 없으면 실제 날씨처럼 보이지 않게 표시한다.
+  static model.WeatherData currentWeather(ZoneForecast? forecast) {
+    final now = DateTime.now();
+    final hour = forecast?.at(now);
+    final condition = hour?.condition ?? model.WeatherCondition.clear;
+    final theme = getWeatherTheme(condition, detectTimeOfDay());
     return model.WeatherData(
       condition: condition,
-      temperature: '${forecast['TMP'] ?? '--'}°C',
-      wind: wsd,
-      updatedAt: DateTime.now(),
+      temperature: hour?.temperature,
+      wind: hour?.wind ?? 0,
+      updatedAt: forecast?.fetchedAt ?? now,
       fromCache: false,
+      isFallback: hour == null,
       bgColor: theme.bgColor,
       accentColor: theme.accentColor,
-    );
-  }
-
-  static model.WeatherData _fallbackWeather(model.TimeOfDay timeOfDay) {
-    final theme = getWeatherTheme(model.WeatherCondition.clear, timeOfDay);
-    return model.WeatherData(
-      condition: model.WeatherCondition.clear,
-      temperature: '22°C',
-      wind: 3.2,
-      updatedAt: DateTime.now(),
-      fromCache: false,
-      isFallback: true,
-      bgColor: theme.bgColor,
-      accentColor: theme.accentColor,
-    );
-  }
-
-  static Map<String, dynamic> _toJson(model.WeatherData w) => {
-        'conditionIndex': w.condition.index,
-        'temperature': w.temperature,
-        'wind': w.wind,
-        'updatedAt': w.updatedAt.millisecondsSinceEpoch,
-        'bgColorValue': w.bgColor.toARGB32(),
-        'accentValue': w.accentColor.toARGB32(),
-      };
-
-  static model.WeatherData _fromJson(dynamic j) {
-    final m = j as Map<String, dynamic>;
-    return model.WeatherData(
-      condition: model.WeatherCondition.values[m['conditionIndex']],
-      temperature: m['temperature'],
-      wind: (m['wind'] as num).toDouble(),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(m['updatedAt']),
-      fromCache: true,
-      bgColor: Color(m['bgColorValue']),
-      accentColor: Color(m['accentValue']),
     );
   }
 }

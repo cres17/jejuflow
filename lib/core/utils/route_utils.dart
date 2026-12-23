@@ -1,8 +1,7 @@
-import 'dart:math' as math;
-
 import '../models/bus_arrival.dart';
 import '../models/saved_route.dart';
 import '../models/spot.dart';
+import 'jeju_travel.dart';
 import 'time_utils.dart';
 
 class DayPlanItem {
@@ -12,8 +11,8 @@ class DayPlanItem {
     required this.arrival,
     required this.departure,
     required this.stayMinutes,
-    required this.distanceFromPreviousKm,
-    required this.transferMinutes,
+    required this.point,
+    required this.travel,
     required this.order,
   });
 
@@ -22,13 +21,26 @@ class DayPlanItem {
   final DateTime arrival;
   final DateTime departure;
   final int stayMinutes;
-  final double distanceFromPreviousKm;
-  final int transferMinutes;
+
+  /// 위치를 모르는 일정은 null이다.
+  final GeoPoint? point;
+
+  /// 앞 장소에서 오는 길. 첫 장소이거나 위치를 모르면 null이다.
+  final Travel? travel;
   final int order;
+
+  /// 비를 맞는 곳인지. 확인하지 못했으면 null이다.
+  bool? get isOutdoor => switch (spot?.category ?? route.category) {
+        null => null,
+        final category => category == SpotCategory.outdoor,
+      };
 }
 
 List<RouteStep> buildRouteSteps(Spot spot, BusArrival? busArrival) {
   final waitMin = busArrival?.arrivalMinutes ?? spot.busWaitMinutes;
+  final walkMinutes = spot.walkMinutes;
+  // 정류장을 확인하지 못한 장소에는 지어낸 시간을 적지 않는다
+  if (waitMin == null || walkMinutes == null) return const [];
   return [
     const RouteStep(
       type: 'start',
@@ -55,8 +67,8 @@ List<RouteStep> buildRouteSteps(Spot spot, BusArrival? busArrival) {
       type: 'walk',
       icon: 'walk',
       main: 'Walk to ${spot.nameEn}',
-      detail: '${spot.walkMinutes} min from stop',
-      durationMinutes: spot.walkMinutes,
+      detail: '$walkMinutes min from stop',
+      durationMinutes: walkMinutes,
     ),
     RouteStep(
       type: 'arrive',
@@ -68,15 +80,9 @@ List<RouteStep> buildRouteSteps(Spot spot, BusArrival? busArrival) {
   ];
 }
 
-int computeTotalMinutes(Spot spot, BusArrival? busArrival) {
-  final waitMin = busArrival?.arrivalMinutes ?? spot.busWaitMinutes;
-  return 3 + waitMin + spot.walkMinutes;
-}
-
 SavedRoute buildSavedRoute(Spot spot, BusArrival? busArrival,
     {DateTime? scheduledAt}) {
   final steps = buildRouteSteps(spot, busArrival);
-  final total = computeTotalMinutes(spot, busArrival);
   final date = scheduledAt ?? DateTime.now();
   return SavedRoute(
     id: '${spot.id}-${date.millisecondsSinceEpoch}',
@@ -85,7 +91,7 @@ SavedRoute buildSavedRoute(Spot spot, BusArrival? busArrival,
     spotEmoji: spot.emoji,
     accent: spot.accentColor,
     savedAt: date,
-    totalMinutes: total,
+    totalMinutes: steps.fold(0, (sum, step) => sum + step.durationMinutes),
     fee: spot.fee,
     steps: steps,
     lat: spot.lat,
@@ -93,6 +99,8 @@ SavedRoute buildSavedRoute(Spot spot, BusArrival? busArrival,
     koreanName: spot.nameEn,
     contentId: spot.contentId,
     photoUrl: spot.photoUrl,
+    category: spot.category,
+    isMeal: spot.isMeal,
   );
 }
 
@@ -107,22 +115,21 @@ List<DayPlanItem> buildDayPlan(
   final sorted = _byVisitTime(routes);
   final items = <DayPlanItem>[];
   DateTime? previousDeparture;
-  ({double lat, double lng})? previousPoint;
+  GeoPoint? previousPoint;
 
   for (final route in sorted) {
     final spot = spots[route.spotId];
     final point = _pointOf(route, spot);
-    final distanceKm = previousPoint != null && point != null
-        ? _haversineKm(previousPoint, point)
-        : 0.0;
-    final transferMinutes =
-        previousPoint == null ? 0 : estimateTransferMinutes(distanceKm);
-    final earliestArrival = previousDeparture == null
-        ? route.savedAt
-        : previousDeparture.add(Duration(minutes: transferMinutes));
-    final arrival = earliestArrival.isAfter(route.savedAt)
-        ? earliestArrival
-        : route.savedAt;
+    final travel = previousPoint != null && point != null
+        ? estimateTravel(previousPoint, point)
+        : null;
+    final visitTime = visitTimeOf(route);
+    final earliestArrival =
+        previousDeparture?.add(Duration(minutes: travel?.minutes ?? 0));
+    final arrival =
+        earliestArrival != null && earliestArrival.isAfter(visitTime)
+            ? earliestArrival
+            : visitTime;
     final stayMinutes = spot == null ? 70 : estimateVisitMinutes(spot);
     final departure = arrival.add(Duration(minutes: stayMinutes));
 
@@ -132,8 +139,8 @@ List<DayPlanItem> buildDayPlan(
       arrival: arrival,
       departure: departure,
       stayMinutes: stayMinutes,
-      distanceFromPreviousKm: distanceKm,
-      transferMinutes: transferMinutes,
+      point: point,
+      travel: travel,
       order: items.length + 1,
     ));
 
@@ -144,18 +151,30 @@ List<DayPlanItem> buildDayPlan(
   return items;
 }
 
+/// 시각을 정하지 않은 일정이 시작하는 시각
+const dayStartHour = 9;
+
+/// 날짜만 고른 일정은 자정으로 저장된다. 이때는 아침에 나서는 것으로 본다.
+bool hasVisitTime(SavedRoute route) =>
+    route.savedAt.hour != 0 || route.savedAt.minute != 0;
+
+DateTime visitTimeOf(SavedRoute route) => hasVisitTime(route)
+    ? route.savedAt
+    : DateTime(route.savedAt.year, route.savedAt.month, route.savedAt.day,
+        dayStartHour);
+
 /// 방문 시각 순서. 시각이 같으면 저장된 순서를 지킨다(List.sort는 순서를 보장하지 않는다).
 List<SavedRoute> _byVisitTime(List<SavedRoute> routes) {
   final indexed = routes.indexed.toList()
     ..sort((a, b) {
-      final byTime = a.$2.savedAt.compareTo(b.$2.savedAt);
+      final byTime = visitTimeOf(a.$2).compareTo(visitTimeOf(b.$2));
       return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
     });
   return [for (final (_, route) in indexed) route];
 }
 
 // 내장 장소가 아닌 TourAPI 장소는 일정에 저장된 좌표를 쓴다.
-({double lat, double lng})? _pointOf(SavedRoute route, Spot? spot) {
+GeoPoint? _pointOf(SavedRoute route, Spot? spot) {
   if (spot != null) return (lat: spot.lat, lng: spot.lng);
   final (lat, lng) = (route.lat, route.lng);
   return lat == null || lng == null ? null : (lat: lat, lng: lng);
@@ -196,25 +215,3 @@ int estimateVisitMinutes(Spot spot) {
   if (name.contains('waterfall') || tags.contains('photo')) return 55;
   return 75;
 }
-
-int estimateTransferMinutes(double distanceKm) {
-  if (distanceKm <= 0) return 0;
-  return math.max(12, (distanceKm / 24 * 60 + 8).round());
-}
-
-double distanceKmBetween(Spot a, Spot b) =>
-    _haversineKm((lat: a.lat, lng: a.lng), (lat: b.lat, lng: b.lng));
-
-double _haversineKm(
-    ({double lat, double lng}) a, ({double lat, double lng}) b) {
-  const earthKm = 6371.0;
-  final dLat = _degToRad(b.lat - a.lat);
-  final dLng = _degToRad(b.lng - a.lng);
-  final lat1 = _degToRad(a.lat);
-  final lat2 = _degToRad(b.lat);
-  final h = math.sin(dLat / 2) * math.sin(dLat / 2) +
-      math.cos(lat1) * math.cos(lat2) * math.sin(dLng / 2) * math.sin(dLng / 2);
-  return earthKm * 2 * math.atan2(math.sqrt(h), math.sqrt(1 - h));
-}
-
-double _degToRad(double deg) => deg * math.pi / 180;

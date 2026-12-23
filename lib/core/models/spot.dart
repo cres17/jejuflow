@@ -13,8 +13,10 @@ class Spot {
   final String nearestStop;
   final String stopId;
   final List<String> busRoutes;
-  final int walkMinutes;
-  final int busWaitMinutes;
+
+  /// 정류장에서 걷는 시간과 버스를 기다리는 시간. 확인하지 못한 장소는 null이다.
+  final int? walkMinutes;
+  final int? busWaitMinutes;
   final Color bgColor;
   final Color accentColor;
   final int fee;
@@ -39,8 +41,8 @@ class Spot {
     required this.nearestStop,
     required this.stopId,
     required this.busRoutes,
-    required this.walkMinutes,
-    required this.busWaitMinutes,
+    this.walkMinutes,
+    this.busWaitMinutes,
     required this.bgColor,
     required this.accentColor,
     required this.fee,
@@ -78,4 +80,5 @@ class Spot {
   bool get isOutdoor => category == SpotCategory.outdoor;
   bool get isIndoor  => category == SpotCategory.indoor || category == SpotCategory.both;
   bool get isInJejuCity => region == SpotRegion.jejuCity;
+  bool get isMeal => tags.contains('restaurant') || tags.contains('cafe');
 }

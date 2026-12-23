@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:hive_flutter/hive_flutter.dart';
 
 class CacheService {
-  static final _box = Hive.box<String>('cache');
+  static Box<String> get _box => Hive.box<String>('cache');
 
   static Future<T?> get<T>(
       String key, int ttlMs, T Function(dynamic) fromJson) async {

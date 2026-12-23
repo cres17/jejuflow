@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:jejuflow/core/models/saved_route.dart';
+import 'package:jejuflow/core/models/spot.dart';
 
 SavedRoute savedRoute(
   String id,
@@ -7,6 +8,8 @@ SavedRoute savedRoute(
   String? name,
   double? lat,
   double? lng,
+  SpotCategory? category,
+  bool isMeal = false,
 }) =>
     SavedRoute(
       id: id,
@@ -28,4 +31,6 @@ SavedRoute savedRoute(
       ],
       lat: lat,
       lng: lng,
+      category: category,
+      isMeal: isMeal,
     );

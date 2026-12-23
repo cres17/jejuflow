@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jejuflow/core/models/saved_route.dart';
 import 'package:jejuflow/core/models/spot.dart';
+import 'package:jejuflow/core/utils/jeju_travel.dart';
 import 'package:jejuflow/core/utils/route_utils.dart';
 
 import 'support/saved_route_fixture.dart';
@@ -39,31 +40,6 @@ void main() {
         lng: lng,
       );
     }
-
-    test('Geographical distance calculation (distanceKmBetween)', () {
-      // Hallasan Observatory roughly 33.3617, 126.5332
-      // Jeju Airport roughly 33.5104, 126.4913
-      final hallasan = createMockSpot(
-        id: 'hallasan',
-        name: 'Hallasan Mountain',
-        tags: ['volcanic'],
-        lat: 33.3617,
-        lng: 126.5332,
-      );
-
-      final airport = createMockSpot(
-        id: 'airport',
-        name: 'Jeju Airport',
-        tags: ['airport'],
-        lat: 33.5104,
-        lng: 126.4913,
-      );
-
-      final dist = distanceKmBetween(hallasan, airport);
-      // The distance should be approximately 16.9 km
-      expect(dist, greaterThan(16.0));
-      expect(dist, lessThan(18.0));
-    });
 
     test('Visit duration estimation (estimateVisitMinutes)', () {
       final beachSpot = createMockSpot(
@@ -181,15 +157,55 @@ void main() {
         savedRoute('east', at, lat: 33.46, lng: 126.94),
       ], const {});
 
-      expect(plan[1].distanceFromPreviousKm, greaterThan(50));
-      expect(
-        plan[1].transferMinutes,
-        estimateTransferMinutes(plan[1].distanceFromPreviousKm),
-      );
+      final travel = estimateTravel(plan[0].point!, plan[1].point!);
+      expect(plan[0].travel, isNull);
+      expect(plan[1].travel!.minutes, travel.minutes);
       expect(
         plan[1].arrival,
-        plan[0].departure.add(Duration(minutes: plan[1].transferMinutes)),
+        plan[0].departure.add(Duration(minutes: travel.minutes)),
       );
+    });
+
+    test('날짜만 고른 일정은 자정이 아니라 아침 9시부터 차례로 돈다', () {
+      final day = DateTime(2026, 12, 24);
+      final plan = buildDayPlan([
+        savedRoute('a', day, lat: 33.51, lng: 126.53),
+        savedRoute('b', day, lat: 33.54, lng: 126.67),
+        savedRoute('early', day.add(const Duration(hours: 8))),
+      ], const {});
+      expect(plan.map((item) => item.route.id), ['early', 'a', 'b']);
+      expect(plan[1].arrival.hour, 9);
+      expect(plan[2].arrival.isAfter(plan[1].departure), isTrue);
+    });
+
+    test('정류장을 확인하지 못한 장소에는 걷고 기다리는 시간을 지어내지 않는다', () {
+      final spot = Spot(
+        id: 'api-1',
+        nameEn: '곶자왈',
+        emoji: '',
+        sub: '',
+        category: SpotCategory.outdoor,
+        region: SpotRegion.jejuCity,
+        nearestStop: '',
+        stopId: '',
+        busRoutes: const ['KakaoMap'],
+        bgColor: Colors.white,
+        accentColor: Colors.black,
+        fee: 0,
+        hours: '',
+        tags: const ['api', 'cafe'],
+        altSpotId: null,
+        contentId: '1',
+        lat: 33.4,
+        lng: 126.3,
+      );
+      final route = buildSavedRoute(spot, null,
+          scheduledAt: DateTime(2026, 12, 24, 10));
+      expect(route.steps, isEmpty);
+      expect(route.totalMinutes, 0);
+      final restored = SavedRoute.fromJson(route.toJson());
+      expect(restored.category, SpotCategory.outdoor);
+      expect(restored.isMeal, isTrue);
     });
 
     test('방문 시각이 같으면 저장된 순서를 지킨다', () {

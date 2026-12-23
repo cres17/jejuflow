@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jejuflow/core/models/saved_routes_codec.dart';
 
@@ -15,6 +17,15 @@ void main() {
     expect(stored.routes.map((r) => r.spotName), ['카페 || 바다', '성산일출봉']);
     expect(stored.routes.first.savedAt, at);
     expect(stored.unreadable, isEmpty);
+  });
+
+  test('실내외를 저장하기 전에 담은 일정은 모르는 것으로 읽는다', () {
+    final old = jsonDecode(routes.first.toJson()) as Map<String, dynamic>
+      ..remove('category')
+      ..remove('isMeal');
+    final route = decodeSavedRoutes(jsonEncode([old])).routes.single;
+    expect(route.category, isNull);
+    expect(route.isMeal, isFalse);
   });
 
   test('이전 버전이 ||로 이어 붙인 일정도 읽는다', () {
