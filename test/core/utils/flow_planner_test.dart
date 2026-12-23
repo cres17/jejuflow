@@ -95,7 +95,8 @@ void main() {
       final suggestion = suggestFlow(plan, forecasts: forecasts)!;
       expect(suggestion.ids, ['hamdeok', 'seogwipo']);
       expect(suggestion.avoidedWetStops, 2);
-      expect(suggestion.savedMinutes, 0);
+      // 같은 길을 거꾸로 가므로 이동은 거의 같다
+      expect(suggestion.savedMinutes.abs(), lessThan(5));
     });
 
     test('실내이거나 실내인지 모르는 곳은 비를 맞는 것으로 세지 않는다', () {
@@ -224,7 +225,7 @@ void main() {
       final detour = detours.single;
       expect(detour.ranked.spot.id, 'between');
       expect(detour.afterIndex, 0);
-      expect(detour.extraMinutes, lessThanOrEqualTo(30));
+      expect(detour.extraMinutes, lessThanOrEqualTo(40));
       expect(detour.arrival.isAfter(plan[0].departure), isTrue);
     });
 
@@ -240,6 +241,27 @@ void main() {
             forecasts: wet),
         hasLength(1),
       );
+    });
+
+    test('직접 찾을 때는 멀거나 비가 와도 보여 주고 그렇다고 알린다', () {
+      final wet = {
+        for (final zone in WeatherZone.values)
+          zone: rainyHours(day, from: 0, until: 24),
+      };
+      final found = findDetours(
+        plan,
+        [
+          spot('far', seogwipo),
+          spot('closed', aewol,
+              category: SpotCategory.indoor, hours: '18:00-23:00'),
+        ],
+        forecasts: wet,
+        anySpot: true,
+      );
+      final byId = {for (final detour in found) detour.ranked.spot.id: detour};
+      expect(byId['far']!.isWet, isTrue);
+      expect(byId['closed']!.isWet, isFalse);
+      expect(byId['closed']!.isClosed, isTrue);
     });
 
     test('이미 떠난 장소 뒤에는 권하지 않는다', () {

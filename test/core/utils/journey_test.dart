@@ -54,14 +54,16 @@ void main() {
 
     test('머무는 동안에는 그 장소에, 옮기는 동안에는 길 위에 있다', () {
       final before = journey.at(at(8))!;
-      expect((before.stop, before.arrived, before.walking), (0, false, false));
+      expect((before.stop, before.arrived, before.move), (0, false, null));
 
       final staying = journey.at(at(9, 30))!;
       expect((staying.stop, staying.arrived), (0, true));
       expect(staying.point, aewol);
 
       final onRoad = journey.at(at(12))!;
-      expect((onRoad.stop, onRoad.walking, onRoad.arrived), (1, true, false));
+      expect((onRoad.stop, onRoad.arrived), (1, false));
+      expect(onRoad.move, JourneyMove.riding);
+      expect(onRoad.line, '101');
       expect(onRoad.eastward, isTrue);
       expect(onRoad.point.lng, inExclusiveRange(aewol.lng, seongsan.lng));
 
@@ -77,6 +79,23 @@ void main() {
       expect(plan.first.departure, at(10, 10));
       expect(journey.at(at(10, 12))!.arrived, isTrue);
       expect(journey.stops.first.leaving!.isAfter(at(10, 12)), isTrue);
+    });
+
+    test('걷고 기다리고 타는 차례가 이동 안내와 같다', () {
+      final legs = journey.stops.first.legs;
+      expect(legs.first.start, plan[1].setOff);
+      expect(legs.last.end, plan[1].arrival);
+      expect([for (final leg in legs) leg.move], [
+        JourneyMove.walking,
+        JourneyMove.waiting,
+        JourneyMove.riding,
+        JourneyMove.walking,
+        JourneyMove.waiting,
+        JourneyMove.riding,
+        JourneyMove.walking,
+      ]);
+      expect([for (final leg in legs) if (leg.move == JourneyMove.riding) leg.line],
+          ['202', '101']);
     });
 
     test('갑자기 건너뛰지 않는다', () {

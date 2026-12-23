@@ -4,6 +4,8 @@ import '../models/forecast.dart';
 import '../models/spot.dart';
 import 'jeju_travel.dart';
 import 'route_utils.dart';
+import 'transit_network.dart';
+import 'trip_finder.dart';
 
 /// 비를 맞는 야외 한 곳은 이동 90분을 더하는 것과 같게 본다.
 const _wetPenalty = 90;
@@ -90,6 +92,7 @@ HourForecast? _worstWeather(
 FlowSuggestion? suggestFlow(
   List<DayPlanItem> plan, {
   Map<WeatherZone, ZoneForecast> forecasts = const {},
+  TripChoices choices = const {},
   DateTime? now,
 }) {
   if (plan.any((item) => item.point == null)) return null;
@@ -101,7 +104,7 @@ FlowSuggestion? suggestFlow(
   ];
   if (free.length < 2) return null;
 
-  final evaluate = _Evaluator(plan, forecasts).cost;
+  final evaluate = _Evaluator(plan, forecasts, choices).cost;
   final current = List.generate(plan.length, (index) => index);
   final currentCost = evaluate(current);
   var best = current;
@@ -167,11 +170,14 @@ void _permute(List<int> items, void Function(List<int>) visit) {
 
 /// 순서마다 도착 시각을 다시 계산한다. 이동과 날씨는 한 번 구한 값을 다시 쓴다.
 class _Evaluator {
-  _Evaluator(this.plan, this.forecasts)
+  _Evaluator(this.plan, this.forecasts, TripChoices choices)
       : _slots = [for (final item in plan) visitTimeOf(item.route)],
         _travel = [
           for (final from in plan)
-            [for (final to in plan) estimateTravel(from.point!, to.point!)],
+            [
+              for (final to in plan)
+                chosenTrip(from.point!, to.point!, choices),
+            ],
         ],
         _zones = [for (final item in plan) WeatherZone.of(item.point!)];
 
@@ -263,29 +269,30 @@ List<RankedSpot> rankSpots(
   int limit = 20,
 }) {
   final random = math.Random(seed);
-  final scored = <(double, RankedSpot)>[];
+  final trips = tripsFrom(origin);
+  final scored = <(double, Spot)>[];
   for (final spot in spots) {
     final point = (lat: spot.lat, lng: spot.lng);
-    final travel = estimateTravel(origin, point);
-    final arrival = now.add(Duration(minutes: travel.minutes));
+    final minutes = trips.quickTo(point).minutes;
+    final arrival = now.add(Duration(minutes: minutes));
     if (!isOpenAt(spot.hours, arrival)) continue;
     final weather = forecasts[WeatherZone.of(point)]?.at(arrival);
     final wet = spot.isOutdoor && (weather?.condition.isBad ?? false);
     scored.add((
-      travel.minutes + (wet ? _wetPenalty : 0) + random.nextDouble() * 25,
-      RankedSpot(spot: spot, travel: travel, weather: weather),
+      minutes + (wet ? _wetPenalty : 0) + random.nextDouble() * 25,
+      spot,
     ));
   }
   scored.sort((a, b) => a.$1.compareTo(b.$1));
   final sights = [
-    for (final (_, ranked) in scored)
-      if (!ranked.spot.isMeal) ranked,
+    for (final (_, spot) in scored)
+      if (!spot.isMeal) spot,
   ].iterator;
   final meals = [
-    for (final (_, ranked) in scored)
-      if (ranked.spot.isMeal) ranked,
+    for (final (_, spot) in scored)
+      if (spot.isMeal) spot,
   ].iterator;
-  final picked = <RankedSpot>[];
+  final picked = <Spot>[];
   while (picked.length < limit) {
     final mealTurn = picked.length % 3 == 2;
     if (mealTurn && meals.moveNext()) {
@@ -298,7 +305,22 @@ List<RankedSpot> rankSpots(
       break;
     }
   }
-  return picked;
+  return [
+    for (final spot in picked) _rankedFrom(trips, spot, now, forecasts),
+  ];
+}
+
+/// 고른 곳만 타고 갈 버스까지 찾는다.
+RankedSpot _rankedFrom(TripSearch trips, Spot spot, DateTime leaving,
+    Map<WeatherZone, ZoneForecast> forecasts) {
+  final point = (lat: spot.lat, lng: spot.lng);
+  final travel = trips.to(point).first;
+  return RankedSpot(
+    spot: spot,
+    travel: travel,
+    weather: forecasts[WeatherZone.of(point)]
+        ?.at(leaving.add(Duration(minutes: travel.minutes))),
+  );
 }
 
 /// 일정 사이에 들를 만한 곳.
@@ -308,6 +330,7 @@ class DetourSpot {
     required this.afterIndex,
     required this.extraMinutes,
     required this.arrival,
+    required this.isClosed,
   });
 
   final RankedSpot ranked;
@@ -318,66 +341,119 @@ class DetourSpot {
   /// 바로 갈 때보다 이동이 늘어나는 시간
   final int extraMinutes;
   final DateTime arrival;
+
+  /// 도착할 때 문을 닫았거나 곧 닫는지
+  final bool isClosed;
+
+  /// 야외인데 도착할 때 날씨가 나쁜지
+  bool get isWet =>
+      ranked.spot.isOutdoor && (ranked.weather?.condition.isBad ?? false);
 }
 
 /// 하루 동선에서 거의 벗어나지 않고 들를 수 있는 곳을 돌아가는 시간이 짧은 순서로 고른다.
 ///
-/// 도착할 때 비가 오는 야외와 문 닫은 곳은 뺀다.
+/// 도착할 때 비가 오는 야외와 문 닫은 곳은 뺀다. [anySpot]이면 멀거나 날씨가 나쁜 곳도 모두
+/// 넣는다. 직접 찾는 장소가 목록에서 사라지지 않게 하는 데 쓴다. [only]를 주면 그 순번의
+/// 장소 다음만 본다.
 List<DetourSpot> findDetours(
   List<DayPlanItem> plan,
   Iterable<Spot> spots, {
   Map<WeatherZone, ZoneForecast> forecasts = const {},
   DateTime? now,
-  int maxExtraMinutes = 30,
+  int maxExtraMinutes = 40,
   int limit = 8,
+  bool anySpot = false,
+  int? only,
 }) {
+  final slots = <_DetourSlot>[
+    for (final (index, item) in plan.indexed)
+      if (item.point case final from?
+          when (only == null || only == index) &&
+              !(now != null && item.departure.isBefore(now)))
+        _DetourSlot(
+          index,
+          item,
+          tripsFrom(from),
+          index + 1 < plan.length ? plan[index + 1] : null,
+        ),
+  ];
   final planned = {for (final item in plan) item.route.spotId};
-  final found = <DetourSpot>[];
+  final found = <(int, _DetourSlot, Spot)>[];
   for (final spot in spots) {
     if (planned.contains(spot.id)) continue;
     final point = (lat: spot.lat, lng: spot.lng);
-    DetourSpot? best;
-    for (final (index, item) in plan.indexed) {
-      final from = item.point;
-      if (from == null || (now != null && item.departure.isBefore(now))) {
+    final near = TransitNetwork.instance.stopsNear(point);
+    (int, _DetourSlot, Spot)? best;
+    for (final slot in slots) {
+      final there = slot.from.quickTo(point, near: near).minutes;
+      final extra = there + slot.quickOnward(point, near);
+      if ((!anySpot && extra > maxExtraMinutes) ||
+          (best != null && extra >= best.$1)) {
         continue;
       }
-      final to = index + 1 < plan.length ? plan[index + 1] : null;
-      final travel = estimateTravel(from, point);
-      final extra = travel.minutes +
-          (to?.point == null
-              ? 0
-              : estimateTravel(point, to!.point!).minutes -
-                  estimateTravel(from, to.point!).minutes);
-      if (extra > maxExtraMinutes ||
-          (best != null && extra >= best.extraMinutes)) {
-        continue;
+      final arrival = slot.item.departure.add(Duration(minutes: there));
+      if (arrival.day != slot.item.arrival.day) continue;
+      if (!anySpot) {
+        if (arrival.hour >= _lastDetourHour || !isOpenAt(spot.hours, arrival)) {
+          continue;
+        }
+        final weather = forecasts[WeatherZone.of(point)]?.at(arrival);
+        if (spot.isOutdoor && (weather?.condition.isBad ?? false)) continue;
       }
-      final arrival = item.departure.add(Duration(minutes: travel.minutes));
-      if (arrival.day != item.arrival.day ||
-          arrival.hour >= _lastDetourHour ||
-          !isOpenAt(spot.hours, arrival)) {
-        continue;
-      }
-      final weather = forecasts[WeatherZone.of(point)]?.at(arrival);
-      if (spot.isOutdoor && (weather?.condition.isBad ?? false)) continue;
-      best = DetourSpot(
-        ranked: RankedSpot(spot: spot, travel: travel, weather: weather),
-        afterIndex: index,
-        extraMinutes: math.max(0, extra),
-        arrival: arrival,
-      );
+      best = (extra, slot, spot);
     }
     if (best != null) found.add(best);
   }
-  found.sort((a, b) => a.extraMinutes.compareTo(b.extraMinutes));
+  found.sort((a, b) => a.$1.compareTo(b.$1));
   // 가까운 음식점만 줄줄이 나오지 않게 절반까지만 넣는다
   final picked = <DetourSpot>[];
   var meals = 0;
-  for (final detour in found) {
+  for (final (_, slot, spot) in found) {
     if (picked.length == limit) break;
-    if (detour.ranked.spot.isMeal && ++meals > limit ~/ 2) continue;
-    picked.add(detour);
+    if (!anySpot && spot.isMeal && ++meals > limit ~/ 2) continue;
+    picked.add(slot.detour(spot, forecasts));
   }
-  return picked;
+  return picked..sort((a, b) => a.extraMinutes.compareTo(b.extraMinutes));
+}
+
+/// 들를 곳을 끼워 넣을 자리. 한 장소와 그다음 장소 사이다.
+class _DetourSlot {
+  _DetourSlot(this.index, this.item, this.from, this.next)
+      : _back = switch (next?.point) {
+          null => null,
+          final point => tripsFrom(point),
+        };
+
+  final int index;
+  final DayPlanItem item;
+  final TripSearch from;
+  final DayPlanItem? next;
+
+  /// 다음 장소에서 찾은 길. 돌아오는 버스도 같은 길을 다닌다고 보고 거꾸로 쓴다.
+  final TripSearch? _back;
+  late final _direct =
+      _back == null ? 0 : from.quickTo(next!.point!).minutes;
+
+  /// [point]에 들렀다 다음 장소로 갈 때 바로 갈 때보다 더 걸리는 시간
+  int quickOnward(GeoPoint point, List<NearbyStop> near) =>
+      _back == null ? 0 : _back.quickTo(point, near: near).minutes - _direct;
+
+  DetourSpot detour(Spot spot, Map<WeatherZone, ZoneForecast> forecasts) {
+    final ranked = _rankedFrom(from, spot, item.departure, forecasts);
+    final arrival =
+        item.departure.add(Duration(minutes: ranked.travel.minutes));
+    final onward = switch (next?.point) {
+      null => 0,
+      final point =>
+        findTrips((lat: spot.lat, lng: spot.lng), point).first.minutes -
+            next!.travel!.minutes,
+    };
+    return DetourSpot(
+      ranked: ranked,
+      afterIndex: index,
+      extraMinutes: math.max(0, ranked.travel.minutes + onward),
+      arrival: arrival,
+      isClosed: !isOpenAt(spot.hours, arrival),
+    );
+  }
 }

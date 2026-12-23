@@ -57,6 +57,9 @@ class SavedRoute {
   /// 음식점이나 카페인지. 끼니 시간이 옮겨지지 않게 하는 데 쓴다.
   final bool isMeal;
 
+  /// 직접 정한 머무는 시간(분). 정하지 않았으면 null이고 장소에 맞춰 어림한다.
+  final int? stayMinutes;
+
   const SavedRoute({
     required this.id,
     required this.spotId,
@@ -74,6 +77,7 @@ class SavedRoute {
     this.photoUrl,
     this.category,
     this.isMeal = false,
+    this.stayMinutes,
   });
 
   SavedRoute copyWith({
@@ -93,6 +97,7 @@ class SavedRoute {
     String? photoUrl,
     SpotCategory? category,
     bool? isMeal,
+    int? stayMinutes,
   }) {
     return SavedRoute(
       id: id ?? this.id,
@@ -111,6 +116,7 @@ class SavedRoute {
       photoUrl: photoUrl ?? this.photoUrl,
       category: category ?? this.category,
       isMeal: isMeal ?? this.isMeal,
+      stayMinutes: stayMinutes ?? this.stayMinutes,
     );
   }
 
@@ -131,6 +137,7 @@ class SavedRoute {
         'photoUrl': photoUrl,
         'category': category?.name,
         'isMeal': isMeal,
+        'stayMinutes': stayMinutes,
       });
 
   factory SavedRoute.fromJson(String raw) {
@@ -152,6 +159,7 @@ class SavedRoute {
       photoUrl: j['photoUrl'] as String?,
       category: SpotCategory.values.asNameMap()[j['category']],
       isMeal: j['isMeal'] == true,
+      stayMinutes: (j['stayMinutes'] as num?)?.toInt(),
     );
   }
 }

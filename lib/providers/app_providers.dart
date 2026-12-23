@@ -22,13 +22,14 @@ import '../core/utils/flow_planner.dart';
 import '../core/utils/jeju_travel.dart';
 import '../core/utils/location_utils.dart';
 import '../core/utils/route_utils.dart';
+import '../core/utils/trip_finder.dart';
 import '../core/utils/weather_utils.dart';
 
 // Cross-tab navigation and route-draft state.
 final tabIndexProvider = StateProvider<int>((ref) => 0);
 
 final routeDraftProvider = StateProvider<List<Spot>>((ref) => []);
-// spotId -> scheduled DateTime set when user swipes up to add
+// spotId -> scheduled DateTime set when user adds a spot from the main tab
 final routeDraftScheduleProvider =
     StateProvider<Map<String, DateTime>>((ref) => {});
 final skippedSpotIdsProvider = StateProvider<Set<String>>((ref) => {});
@@ -154,12 +155,6 @@ String tr(AppLanguage lang, String key) {
       AppLanguage.en: "Today's flow",
       AppLanguage.ja: '今日のおすすめ',
       AppLanguage.zh: '今日推荐'
-    },
-    'dragHint': {
-      AppLanguage.ko: '위로 올려 추가, 아래로 내려 넘기기',
-      AppLanguage.en: 'Drag up to add. Drag down to skip.',
-      AppLanguage.ja: '上へドラッグで追加、下へドラッグでスキップ',
-      AppLanguage.zh: '向上拖动添加，向下拖动跳过'
     },
     'addQuestion': {
       AppLanguage.ko: '이 장소를 일정에 추가할까요?',
@@ -418,25 +413,72 @@ class SavedRoutesNotifier extends AsyncNotifier<List<SavedRoute>> {
     }
   }
 
+  /// 일정 하나를 뺀다. 같은 장소를 다른 날에도 넣었으면 그 일정은 남는다.
   Future<void> remove(String id) async {
     final current = await future;
     final removed = current.where((r) => r.id == id).toList();
     if (removed.isEmpty) return;
-    final removedSpotId = removed.first.spotId;
-    final removedRoutes =
-        current.where((r) => r.spotId == removedSpotId).toList();
-    final updated = current.where((r) => r.spotId != removedSpotId).toList();
+    final updated = current.where((r) => r.id != id).toList();
     state = AsyncData(updated);
-    final draft = ref.read(routeDraftProvider);
-    ref.read(routeDraftProvider.notifier).state =
-        draft.where((spot) => spot.id != removedSpotId).toList();
-    final schedule = ref.read(routeDraftScheduleProvider);
-    ref.read(routeDraftScheduleProvider.notifier).state = {
-      for (final entry in schedule.entries)
-        if (entry.key != removedSpotId) entry.key: entry.value,
-    };
-    await LocalNotificationService.cancelRouteReminders(removedRoutes);
+    final spotId = removed.first.spotId;
+    if (!updated.any((r) => r.spotId == spotId)) {
+      final draft = ref.read(routeDraftProvider);
+      ref.read(routeDraftProvider.notifier).state =
+          draft.where((spot) => spot.id != spotId).toList();
+      final schedule = ref.read(routeDraftScheduleProvider);
+      ref.read(routeDraftScheduleProvider.notifier).state = {
+        for (final entry in schedule.entries)
+          if (entry.key != spotId) entry.key: entry.value,
+      };
+    }
     await _persist(updated);
+    if (ref.read(routeRemindersEnabledProvider)) {
+      await LocalNotificationService.cancelRouteReminders(removed);
+    }
+  }
+
+  /// 하루의 일정을 [visits]로 바꾼다. 시각이 밀린 일정과 새로 넣은 일정이 함께 들어 있다.
+  Future<void> updateDay(List<SavedRoute> visits) async {
+    final changed = {for (final route in visits) route.id: route};
+    final current = await future;
+    final known = {for (final route in current) route.id};
+    await restore([
+      for (final route in visits)
+        if (!known.contains(route.id)) route,
+      for (final route in current) changed[route.id] ?? route,
+    ]);
+  }
+
+  /// 머무는 시간을 정한다.
+  Future<void> setStay(String id, int minutes) async {
+    final updated = [
+      for (final route in await future)
+        route.id == id ? route.copyWith(stayMinutes: minutes) : route,
+    ];
+    state = AsyncData(updated);
+    await _persist(updated);
+  }
+
+  /// 일정 전체를 [routes]로 바꾼다. 방금 고친 것을 되돌릴 때 쓴다. 시각이 달라진 일정은
+  /// 알림도 다시 예약한다.
+  Future<void> restore(List<SavedRoute> routes) async {
+    final current = await future;
+    state = AsyncData(routes);
+    await _persist(routes);
+    if (!ref.read(routeRemindersEnabledProvider)) return;
+    final before = {for (final route in current) route.id: route.savedAt};
+    final after = {for (final route in routes) route.id: route.savedAt};
+    await LocalNotificationService.cancelRouteReminders([
+      for (final route in current)
+        if (after[route.id] != route.savedAt) route,
+    ]);
+    for (final route in routes) {
+      if (before[route.id] == route.savedAt) continue;
+      await LocalNotificationService.scheduleRouteReminder(
+        route,
+        languageCode: ref.read(appLanguageProvider).name,
+      );
+    }
   }
 
   Future<void> reschedule(String id, DateTime scheduledAt) async {
@@ -553,7 +595,11 @@ final allPlaceSpotsProvider =
   return kSpots;
 });
 
-/// 지금 출발하면 갈 만한 곳. 화면에서 담거나 넘긴 곳을 빼도 남도록 넉넉히 고른다.
+/// 해를 끌어 미리 보는 오늘의 시각. 끌지 않았으면 null이고 지금을 뜻한다.
+final previewTimeProvider = StateProvider<DateTime?>((ref) => null);
+
+/// 지금(또는 미리 보는 시각에) 출발하면 갈 만한 곳. 화면에서 담거나 넘긴 곳을 빼도 남도록
+/// 넉넉히 고른다.
 final recommendedSpotsProvider = FutureProvider<List<RankedSpot>>((ref) async {
   final seed = ref.watch(appOpenSeedProvider);
   final origin = ref.watch(travelOriginProvider).point;
@@ -564,7 +610,7 @@ final recommendedSpotsProvider = FutureProvider<List<RankedSpot>>((ref) async {
   return rankSpots(
     spots.expand((list) => list),
     origin: origin,
-    now: DateTime.now(),
+    now: ref.watch(previewTimeProvider) ?? DateTime.now(),
     seed: seed,
     forecasts: await ref.watch(islandForecastProvider.future),
     limit: 60,
@@ -573,6 +619,17 @@ final recommendedSpotsProvider = FutureProvider<List<RankedSpot>>((ref) async {
 
 /// 여행 일정을 날짜별로 묶는 키
 String dayKeyOf(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
+
+/// 이동마다 고른 방법. 앱을 켜 둔 동안만 기억한다.
+final tripChoicesProvider = StateProvider<TripChoices>((ref) => const {});
+
+/// 화면 안에서 연 것을 뒤로 가기로 먼저 닫게 한다.
+class InnerBack {
+  /// 닫을 것이 있어 닫았으면 true를 돌려준다.
+  bool Function()? close;
+}
+
+final innerBackProvider = Provider<InnerBack>((ref) => InnerBack());
 
 /// 하루 일정의 동선과, 그날 날씨까지 보고 내놓는 제안.
 class DayFlow {
@@ -596,16 +653,19 @@ class DayFlow {
 final dayFlowProvider =
     Provider.autoDispose.family<DayFlow, String>((ref, dayKey) {
   final routes = ref.watch(savedRoutesProvider).valueOrNull ?? const [];
+  final choices = ref.watch(tripChoicesProvider);
   final plan = buildDayPlan(
     routes.where((route) => dayKeyOf(route.savedAt) == dayKey).toList(),
     kSpotById,
+    choices: choices,
   );
   final forecasts = ref.watch(islandForecastProvider).valueOrNull ?? const {};
   final now = DateTime.now();
   return DayFlow(
     plan: plan,
     forecasts: forecasts,
-    suggestion: suggestFlow(plan, forecasts: forecasts, now: now),
+    suggestion:
+        suggestFlow(plan, forecasts: forecasts, choices: choices, now: now),
     detours: findDetours(
       plan,
       [
