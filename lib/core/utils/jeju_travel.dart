@@ -22,8 +22,8 @@ const _winding = 1.14;
 ///
 /// 제주는 한가운데에 한라산이 있어 남북을 오가는 길이 직선거리보다 훨씬 길다.
 double roadKm(GeoPoint from, GeoPoint to) {
-  final a = _fromSummit(from);
-  final b = _fromSummit(to);
+  final a = kmFromSummit(from);
+  final b = kmFromSummit(to);
   final detour = _detour(a, b);
   if (detour == null) {
     return _length((x: a.x - b.x, y: a.y - b.y)) * _winding;
@@ -38,7 +38,7 @@ double roadKm(GeoPoint from, GeoPoint to) {
 
 /// [roadKm]이 재는 길을 지도에 그릴 점들.
 List<GeoPoint> roadPath(GeoPoint from, GeoPoint to) {
-  final detour = _detour(_fromSummit(from), _fromSummit(to));
+  final detour = _detour(kmFromSummit(from), kmFromSummit(to));
   if (detour == null) return [from, to];
   final (:radius, :start, :sweep) = detour;
   final steps = math.max(1, (sweep.abs() / 0.12).ceil());
@@ -91,10 +91,27 @@ GeoPoint _toPoint(double x, double y) => (
       lng: _hallasan.lng + x / _kmPerLng,
     );
 
-({double x, double y}) _fromSummit(GeoPoint point) => (
+/// 한라산 정상을 가운데에 놓은 평면 위의 자리(km). x는 동쪽, y는 북쪽으로 커진다.
+({double x, double y}) kmFromSummit(GeoPoint point) => (
       x: (point.lng - _hallasan.lng) * _kmPerLng,
       y: (point.lat - _hallasan.lat) * _kmPerLat,
     );
+
+/// 두 곳 사이의 직선거리(km)
+double straightKm(GeoPoint from, GeoPoint to) {
+  final a = kmFromSummit(from);
+  final b = kmFromSummit(to);
+  return _length((x: a.x - b.x, y: a.y - b.y));
+}
+
+/// 점을 이은 길의 길이(km)
+double pathKm(List<GeoPoint> path) {
+  var km = 0.0;
+  for (var i = 0; i + 1 < path.length; i++) {
+    km += straightKm(path[i], path[i + 1]);
+  }
+  return km;
+}
 
 double _length(({double x, double y}) v) => math.sqrt(v.x * v.x + v.y * v.y);
 
@@ -115,7 +132,7 @@ const _busKmPerHour = 30.0;
 /// 정류장까지 오가며 걷는 10분과 배차를 기다리는 10분
 const _busOverheadMinutes = 20;
 
-/// 걷기와 버스 중 빠른 쪽으로 어림한다. 실제 배차와 환승은 반영하지 않는다.
+/// 걷기와 버스 중 빠른 쪽으로 어림한다. 버스 노선 자료가 닿지 않는 섬에서만 쓴다.
 Travel estimateTravel(GeoPoint from, GeoPoint to) {
   final km = roadKm(from, to);
   final walk = (km / _walkKmPerHour * 60).ceil();

@@ -49,12 +49,16 @@ class AppChip extends StatelessWidget {
             Icon(icon, size: 14, color: active ? Colors.white : colors.$2),
             const SizedBox(width: 5),
           ],
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
-              color: active ? Colors.white : colors.$2,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: active ? Colors.white : colors.$2,
+              ),
             ),
           ),
         ],
@@ -64,154 +68,6 @@ class AppChip extends StatelessWidget {
 }
 
 enum AppChipTone { primary, secondary, tertiary, outline }
-
-class AppSunArc extends StatelessWidget {
-  const AppSunArc({
-    super.key,
-    required this.hour,
-    required this.temperature,
-    required this.weatherLabel,
-    required this.weatherIcon,
-    required this.onHourChanged,
-  });
-
-  final double hour;
-  final String temperature;
-  final String weatherLabel;
-  final IconData weatherIcon;
-  final ValueChanged<double> onHourChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onPanDown: (details) => _update(context, details.localPosition),
-      onPanUpdate: (details) => _update(context, details.localPosition),
-      child: SizedBox(
-        height: 172,
-        width: double.infinity,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Positioned.fill(
-              child: CustomPaint(
-                painter: _SunArcPainter(hour: hour),
-              ),
-            ),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  temperature,
-                  style: GoogleFonts.montserrat(
-                    fontSize: 56,
-                    height: 0.96,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.text1,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${hour.floor().toString().padLeft(2, '0')}:${((hour % 1) * 60).round().toString().padLeft(2, '0')}',
-                      style: GoogleFonts.inter(
-                          fontSize: 13,
-                          color: AppColors.text2,
-                          fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(width: 7),
-                    Icon(weatherIcon, size: 17, color: AppColors.tertiary),
-                    const SizedBox(width: 5),
-                    Text(weatherLabel,
-                        style: GoogleFonts.inter(
-                            fontSize: 13, color: AppColors.text2)),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _update(BuildContext context, Offset position) {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final size = box.size;
-    final cx = size.width / 2;
-    const cy = 136.0;
-    final dx = position.dx - cx;
-    final dy = cy - position.dy;
-    var angle = math.atan2(dy, dx);
-    angle = angle.clamp(0, math.pi);
-    final next = 6 + ((math.pi - angle) / math.pi) * 14;
-    onHourChanged((next * 2).round() / 2);
-  }
-}
-
-class _SunArcPainter extends CustomPainter {
-  const _SunArcPainter({required this.hour});
-
-  final double hour;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cx = size.width / 2;
-    const cy = 136.0;
-    final radius = math.min(size.width * 0.36, 132.0);
-    final rect = Rect.fromCircle(center: Offset(cx, cy), radius: radius);
-    final base = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
-      ..shader = const LinearGradient(
-        colors: [AppColors.separator, AppColors.tertiary, AppColors.separator],
-      ).createShader(rect);
-
-    canvas.drawLine(
-        Offset(cx - radius, cy),
-        Offset(cx + radius, cy),
-        Paint()
-          ..color = AppColors.separator
-          ..strokeWidth = 1);
-    canvas.drawArc(rect, math.pi, math.pi, false, base);
-
-    for (final h in [6, 9, 12, 15, 18]) {
-      final angle = (180 - ((h - 6) / 14) * 180) * math.pi / 180;
-      final a = Offset(cx + math.cos(angle) * (radius - 8),
-          cy - math.sin(angle) * (radius - 8));
-      final b = Offset(cx + math.cos(angle) * (radius + 5),
-          cy - math.sin(angle) * (radius + 5));
-      canvas.drawLine(
-          a,
-          b,
-          Paint()
-            ..color = AppColors.text3.withValues(alpha: 0.55)
-            ..strokeWidth = 1);
-    }
-
-    final norm = hour.clamp(6, 20);
-    final angle = (180 - ((norm - 6) / 14) * 180) * math.pi / 180;
-    final sun =
-        Offset(cx + math.cos(angle) * radius, cy - math.sin(angle) * radius);
-    canvas.drawCircle(sun, 15, Paint()..color = AppColors.bg);
-    canvas.drawCircle(
-      sun,
-      15,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..color = AppColors.tertiary,
-    );
-    canvas.drawCircle(sun, 4.5, Paint()..color = AppColors.tertiary);
-  }
-
-  @override
-  bool shouldRepaint(covariant _SunArcPainter oldDelegate) =>
-      oldDelegate.hour != hour;
-}
 
 class AppSpotImage extends ConsumerWidget {
   const AppSpotImage(

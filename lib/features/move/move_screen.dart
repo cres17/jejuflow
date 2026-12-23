@@ -12,12 +12,14 @@ import '../../core/models/spot.dart';
 import '../../core/utils/jeju_map_projection.dart';
 import '../../core/utils/jeju_travel.dart';
 import '../../core/utils/route_utils.dart';
+import '../../core/utils/trip_finder.dart';
 import '../../providers/app_providers.dart';
 import '../../core/services/tour_service.dart';
 import '../../shared/flow_labels.dart';
 import '../../shared/widgets/app_ui.dart';
 import '../../shared/widgets/place_card.dart';
 import '../../shared/widgets/route_steps_widget.dart';
+import '../../shared/widgets/trip_steps.dart';
 
 class MoveScreen extends ConsumerWidget {
   const MoveScreen({super.key});
@@ -153,6 +155,24 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
   void _updateFilter(BrowseFilter f) =>
       ref.read(browseFilterProvider.notifier).state = f;
 
+  List<Spot>? _measuredSpots;
+  GeoPoint? _measuredFrom;
+  Map<Spot, Travel> _travels = const {};
+
+  /// 장소마다 걸리는 시간. 장소가 수천 곳이라 목록이나 출발지가 바뀔 때만 다시 잰다.
+  Map<Spot, Travel> _travelsTo(List<Spot> spots, GeoPoint from) {
+    if (identical(spots, _measuredSpots) && from == _measuredFrom) {
+      return _travels;
+    }
+    _measuredSpots = spots;
+    _measuredFrom = from;
+    final trips = tripsFrom(from);
+    return _travels = {
+      for (final spot in spots)
+        spot: trips.quickTo((lat: spot.lat, lng: spot.lng)),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final f = ref.watch(browseFilterProvider);
@@ -168,10 +188,7 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
             : const <Spot>[]);
     final lang = ref.watch(appLanguageProvider);
     final origin = ref.watch(travelOriginProvider);
-    final travels = {
-      for (final spot in spots)
-        spot: estimateTravel(origin.point, (lat: spot.lat, lng: spot.lng)),
-    };
+    final travels = _travelsTo(spots, origin.point);
     final list = spots.where((spot) {
       final query = f.query.trim().toLowerCase();
       if (query.isNotEmpty) {
@@ -3878,52 +3895,70 @@ class _DetailInfoCard extends StatelessWidget {
   }
 }
 
-class _TransitAccessCard extends StatelessWidget {
+/// 지금 있는 곳에서 이 장소까지 무엇을 타고 어떻게 가는지.
+class _TransitAccessCard extends ConsumerWidget {
   const _TransitAccessCard({required this.spot, required this.lang});
 
   final Spot spot;
   final AppLanguage lang;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-          color: AppColors.inverseSurface,
-          borderRadius: BorderRadius.circular(28)),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final origin = ref.watch(travelOriginProvider);
+    final trip =
+        findTrips(origin.point, (lat: spot.lat, lng: spot.lng)).first;
+    return Material(
+      color: AppColors.surfaceLow,
+      borderRadius: BorderRadius.circular(28),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            width: 48,
-            height: 48,
-            decoration: const BoxDecoration(
-                color: AppColors.accent, shape: BoxShape.circle),
-            child:
-                const Icon(Icons.directions_bus_rounded, color: Colors.white),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.all(20),
+            color: AppColors.inverseSurface,
+            child: Row(
               children: [
-                Text(
-                  _transitAccessLabel(lang),
-                  style: GoogleFonts.montserrat(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.inverseText),
+                CircleAvatar(
+                  radius: 24,
+                  backgroundColor: AppColors.accent,
+                  child: Icon(travelIcon(trip), color: Colors.white),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  spot.nearestStop,
-                  style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1,
-                      color: AppColors.surfaceDim),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _transitAccessLabel(lang),
+                        style: GoogleFonts.montserrat(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.inverseText),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        travelFromLabel(lang, trip, isHere: origin.isHere),
+                        style: GoogleFonts.inter(
+                            fontSize: 14, color: AppColors.surfaceDim),
+                      ),
+                    ],
+                  ),
                 ),
               ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+            child: TripSteps(
+              trip: trip,
+              departure: DateTime.now(),
+              from: _originLabel(lang, isHere: origin.isHere),
+              to: spotDisplayName(spot, lang),
+              lang: lang,
+              color: AppColors.accent,
+              // 제주에 있을 때만 정류장에 오는 버스가 도움이 된다
+              live: origin.isHere,
             ),
           ),
         ],
@@ -3931,3 +3966,11 @@ class _TransitAccessCard extends StatelessWidget {
     );
   }
 }
+
+String _originLabel(AppLanguage lang, {required bool isHere}) =>
+    switch (lang) {
+      AppLanguage.ko => isHere ? '지금 있는 곳' : '제주버스터미널',
+      AppLanguage.en => isHere ? 'Your location' : 'Jeju Bus Terminal',
+      AppLanguage.ja => isHere ? '現在地' : '済州バスターミナル',
+      AppLanguage.zh => isHere ? '当前位置' : '济州客运站',
+    };

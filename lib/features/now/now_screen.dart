@@ -1,13 +1,15 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:intl/intl.dart';
 
 import '../../app.dart';
 import '../../core/constants/colors.dart';
 import '../../core/constants/spot_data.dart';
 import '../../core/models/forecast.dart';
 import '../../core/models/spot.dart';
+import '../../core/models/weather.dart' show WeatherCondition;
 import '../../core/utils/flow_planner.dart';
 import '../../core/utils/jeju_travel.dart';
 import '../../core/utils/route_utils.dart';
@@ -15,7 +17,12 @@ import '../../providers/app_providers.dart';
 import '../../shared/flow_labels.dart';
 import '../../shared/widgets/app_ui.dart';
 import '../../shared/widgets/jejuflow_logo.dart';
+import '../../shared/widgets/sun_arc.dart';
+import '../routes/day_labels.dart' show dateLabel;
+import 'swipe_cards.dart';
 
+/// 지금 갈 만한 곳을 한 장씩 보여 준다. 화면은 위아래로 움직이지 않고, 높이에 맞춰 해와 카드의
+/// 크기가 정해진다.
 class NowScreen extends ConsumerStatefulWidget {
   const NowScreen({super.key});
 
@@ -24,8 +31,11 @@ class NowScreen extends ConsumerStatefulWidget {
 }
 
 class _NowScreenState extends ConsumerState<NowScreen> {
-  Offset _drag = Offset.zero;
+  final _cards = GlobalKey<SwipeCardsState>();
   bool _loadLiveData = false;
+
+  /// 해를 끄는 동안의 시각. 손을 떼면 그 시각에 맞춰 다시 추천한다.
+  double? _draggedHour;
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -48,6 +58,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
 
   // 앱을 켜 둔 채 돌아오면 시각과 날씨가 처음 열었을 때 값에 머물러 있다.
   void _refreshAfterResume() {
+    ref.read(previewTimeProvider.notifier).state = null;
     if (!_loadLiveData) return;
     final weather = ref.read(currentWeatherProvider).valueOrNull;
     if (weather != null &&
@@ -59,25 +70,46 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     setState(() {});
   }
 
+  /// 다른 곳을 추천받고 날씨를 새로 받는다.
+  void _refresh() {
+    ref.read(appOpenSeedProvider.notifier).state =
+        DateTime.now().microsecondsSinceEpoch;
+    ref.read(skippedSpotIdsProvider.notifier).state = {};
+    ref.invalidate(zoneForecastProvider);
+  }
+
+  void _chooseHour() {
+    final hour = _draggedHour;
+    if (hour == null) return;
+    final now = DateTime.now();
+    final minutes = (hour * 60).round();
+    // 지금과 거의 같은 시각에 놓으면 다시 지금을 따라간다
+    final isNow = (minutes - now.hour * 60 - now.minute).abs() < 20;
+    ref.read(previewTimeProvider.notifier).state = isNow
+        ? null
+        : DateTime(now.year, now.month, now.day, minutes ~/ 60, minutes % 60);
+    setState(() => _draggedHour = null);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final weatherAsync =
-        _loadLiveData ? ref.watch(currentWeatherProvider) : null;
+    final lang = ref.watch(appLanguageProvider);
     final region = ref.watch(regionProvider);
     final origin = ref.watch(travelOriginProvider);
-    final savedIds = {
-      for (final route in ref.watch(savedRoutesProvider).valueOrNull ?? const [])
+    final skippedIds = ref.watch(skippedSpotIdsProvider);
+    final hidden = {
+      ...skippedIds,
+      for (final spot in ref.watch(routeDraftProvider)) spot.id,
+      for (final route
+          in ref.watch(savedRoutesProvider).valueOrNull ?? const [])
         route.spotId,
     };
-    final routeDraft = ref.watch(routeDraftProvider);
-    final skippedIds = ref.watch(skippedSpotIdsProvider);
-    final lang = ref.watch(appLanguageProvider);
     final now = DateTime.now();
-    final hour = now.hour + now.minute / 60;
-    final loadedWeather = weatherAsync?.valueOrNull;
-    final weatherFailed = loadedWeather?.isFallback ?? false;
-    final weather = weatherFailed ? null : loadedWeather;
-    final isIndoorFlow = weather?.isBad ?? false;
+    final preview = ref.watch(previewTimeProvider);
+    final time = preview ?? now;
+    final hour = _draggedHour ?? time.hour + time.minute / 60;
+    final sky = _skyOf(now, hour);
+
     // 전체 장소를 받는 동안에는 내장 장소를 같은 기준으로 보여 준다
     final recommended =
         (_loadLiveData ? ref.watch(recommendedSpotsProvider) : null)
@@ -85,184 +117,175 @@ class _NowScreenState extends ConsumerState<NowScreen> {
             rankSpots(
               kSpots,
               origin: origin.point,
-              now: now,
+              now: time,
               seed: ref.watch(appOpenSeedProvider),
             );
-    final clearZone = isIndoorFlow
-        ? _clearZone(ref.watch(islandForecastProvider).valueOrNull, now)
-        : null;
-    final draftIds = routeDraft.map((spot) => spot.id).toSet();
-    final hidden = {...draftIds, ...skippedIds, ...savedIds};
     final cards = recommended
         .where((ranked) => !hidden.contains(ranked.spot.id))
         .take(20)
         .toList();
-    final top = cards.isEmpty ? null : cards.first;
-    final sky =
-        isIndoorFlow ? const Color(0xFFEAEAEA) : const Color(0xFFF7E9D0);
 
     return Scaffold(
       backgroundColor: AppColors.bg,
-      body: Stack(
-        children: [
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            height: 370,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [sky, AppColors.bg],
-                ),
-              ),
+      body: MediaQuery.withClampedTextScaling(
+        // 한 화면에 고정하려면 글씨가 커지는 데 한계가 있다
+        maxScaleFactor: 1.3,
+        child: Stack(
+          children: [
+            Positioned.fill(
               child: CustomPaint(
-                  painter: _WeatherOverlayPainter(bad: isIndoorFlow)),
+                painter: _SkyPainter(hour: hour, weather: sky.weather),
+              ),
             ),
-          ),
-          SafeArea(
-            child: RefreshIndicator(
-              color: AppColors.accent,
-              onRefresh: () async {
-                ref.read(appOpenSeedProvider.notifier).state =
-                    DateTime.now().microsecondsSinceEpoch;
-                ref.read(skippedSpotIdsProvider.notifier).state = {};
-                ref.invalidate(zoneForecastProvider);
-              },
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 132),
-                children: [
-                  _Header(flowIndoor: isIndoorFlow, lang: lang, region: region),
-                  const SizedBox(height: 12),
-                  AppSunArc(
-                    hour: hour,
-                    temperature: weather?.temperature ?? '--',
-                    weatherLabel: weather == null
-                        ? _weatherPendingLabel(lang, failed: weatherFailed)
-                        : weatherLabelFor(lang, weather.condition),
-                    weatherIcon: weather?.iconData ??
-                        (weatherFailed
-                            ? Icons.cloud_off_rounded
-                            : Icons.cloud_sync_rounded),
-                    onHourChanged: (_) {},
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    weather == null
-                        ? _weatherPendingCopy(lang, failed: weatherFailed)
-                        : clearZone != null
-                            ? clearElsewhereLabel(lang, clearZone)
-                            : isIndoorFlow
-                                ? _weatherIndoorCopy(lang)
-                                : _weatherOutdoorCopy(lang),
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.inter(
-                        fontSize: 14, color: AppColors.text2, height: 1.35),
-                  ),
-                  const SizedBox(height: 22),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 90),
+                child: LayoutBuilder(
+                  // 낮은 화면에서는 해를 줄여 카드의 자리를 남긴다
+                  builder: (context, box) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              tr(lang, 'todayFlow'),
-                              style: appHeadingStyle(
-                                lang,
-                                fontSize: 27,
-                                height: 1,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              tr(lang, 'dragHint'),
-                              style: GoogleFonts.inter(
-                                  fontSize: 12, color: AppColors.text2),
-                            ),
-                          ],
+                      _Header(
+                        flowIndoor: sky.isBad,
+                        lang: lang,
+                        region: region,
+                        onRefresh: _refresh,
+                      ),
+                      SizedBox(
+                        height:
+                            (box.maxHeight * (box.maxHeight < 540 ? 0.2 : 0.26))
+                                .clamp(88.0, 204.0),
+                        child: SunArc(
+                          hour: hour,
+                          temperature: sky.temperature,
+                          weatherLabel: sky.label,
+                          weather: sky.weather,
+                          outlook: sky.outlook,
+                          hint: _dragSunHint(lang),
+                          semanticLabel: _timeLabel(lang),
+                          onHourChanged: (hour) =>
+                              setState(() => _draggedHour = hour),
+                          onHourChosen: _chooseHour,
                         ),
                       ),
+                      const SizedBox(height: 4),
                       Text(
-                        '${routeDraft.length} / ${cards.length}',
-                        style: GoogleFonts.jetBrainsMono(
-                            fontSize: 11, color: AppColors.text3),
+                        sky.copy,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                            fontSize: 14, color: AppColors.text2, height: 1.35),
+                      ),
+                      const SizedBox(height: 8),
+                      _TitleRow(
+                        lang: lang,
+                        count: cards.length,
+                        onBackToNow: preview == null
+                            ? null
+                            : () => ref
+                                .read(previewTimeProvider.notifier)
+                                .state = null,
+                      ),
+                      const SizedBox(height: 8),
+                      Expanded(
+                        child: cards.isEmpty
+                            ? _NoRecommendations(
+                                lang: lang,
+                                onAgain: skippedIds.isEmpty ? null : _refresh,
+                              )
+                            : SwipeCards(
+                                key: _cards,
+                                cards: cards.take(3).toList(),
+                                addLabel: tr(lang, 'add'),
+                                skipLabel: tr(lang, 'skip'),
+                                onOpen: _open,
+                                onAdd: _askToAdd,
+                                onSkip: _skip,
+                                builder: (ranked) => _SpotCard(
+                                  ranked: ranked,
+                                  fromHere: origin.isHere,
+                                  lang: lang,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(height: 8),
+                      _Buttons(
+                        lang: lang,
+                        onSkip: cards.isEmpty
+                            ? null
+                            : () => _cards.currentState?.skip(),
+                        onAdd: cards.isEmpty
+                            ? null
+                            : () => _cards.currentState?.add(),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 14),
-                  _ProgressDots(count: cards.length, index: 0),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    height: 390,
-                    child: top == null
-                        ? _NoRecommendations(lang: lang)
-                        : Stack(
-                            clipBehavior: Clip.none,
-                            children: [
-                              for (var i = 2; i >= 0; i--)
-                                if (i < cards.length)
-                                  _StackedSpotCard(
-                                    ranked: cards[i],
-                                    fromHere: origin.isHere,
-                                    lang: lang,
-                                    depth: i,
-                                    drag: i == 0 ? _drag : Offset.zero,
-                                    added: routeDraft
-                                        .any((s) => s.id == cards[i].spot.id),
-                                    onDragUpdate: (delta) =>
-                                        setState(() => _drag += delta),
-                                    onDragEnd: () => _finishDrag(cards, lang),
-                                    onOpen: () {
-                                      ref
-                                          .read(selectedSpotProvider.notifier)
-                                          .state = cards[i].spot;
-                                      ref
-                                          .read(tabIndexProvider.notifier)
-                                          .state = 1;
-                                    },
-                                  ),
-                              Positioned(
-                                left: 8,
-                                right: 8,
-                                bottom: -22,
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text('↓ ${tr(lang, 'skip')}',
-                                        style: GoogleFonts.jetBrainsMono(
-                                            fontSize: 10,
-                                            color: AppColors.text3)),
-                                    Text('↑ ${tr(lang, 'add')}',
-                                        style: GoogleFonts.jetBrainsMono(
-                                            fontSize: 10,
-                                            color: AppColors.tertiary,
-                                            fontWeight: FontWeight.w800)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                  ),
-                ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
+    );
+  }
+
+  /// [hour]의 하늘과 그에 맞는 안내.
+  _Sky _skyOf(DateTime now, double hour) {
+    final lang = ref.read(appLanguageProvider);
+    final loaded =
+        _loadLiveData ? ref.watch(currentWeatherProvider).valueOrNull : null;
+    final failed = loaded?.isFallback ?? false;
+    final forecast = _loadLiveData
+        ? ref
+            .watch(zoneForecastProvider(ref.watch(currentZoneProvider)))
+            .valueOrNull
+        : null;
+    DateTime at(double hour) => DateTime(
+        now.year, now.month, now.day, hour.floor(), ((hour % 1) * 60).round());
+    final time = at(hour);
+    // 지금은 관측에 가까운 현재 날씨를, 다른 시각은 예보를 쓴다
+    final isNow = _draggedHour == null && ref.read(previewTimeProvider) == null;
+    final previewed = isNow ? null : forecast?.at(time);
+    final weather = failed
+        ? null
+        : isNow
+            ? loaded?.condition
+            : previewed?.condition;
+    final temperature = failed
+        ? null
+        : isNow
+            ? loaded?.temperature
+            : previewed?.temperature;
+    final isBad = weather?.isBad ?? false;
+    final clearZone = isBad
+        ? _clearZone(ref.watch(islandForecastProvider).valueOrNull, time)
+        : null;
+    return _Sky(
+      weather: weather,
+      temperature: temperature ?? '--',
+      label: weather == null
+          ? _weatherPendingLabel(lang, failed: failed || !isNow)
+          : weatherLabelFor(lang, weather),
+      copy: weather == null
+          ? _weatherPendingCopy(lang, failed: failed || !isNow)
+          : clearZone != null
+              ? clearElsewhereLabel(lang, clearZone)
+              : isBad
+                  ? _weatherIndoorCopy(lang)
+                  : _weatherOutdoorCopy(lang),
+      outlook: [
+        for (var h = 6; h <= 20; h++)
+          forecast?.at(at(h.toDouble()))?.condition,
+      ],
     );
   }
 
   /// 지금 있는 곳 말고, 한 시간쯤 뒤에 날씨가 괜찮은 지역 중 가장 가까운 곳.
   WeatherZone? _clearZone(
-      Map<WeatherZone, ZoneForecast>? forecasts, DateTime now) {
+      Map<WeatherZone, ZoneForecast>? forecasts, DateTime time) {
     final here = ref.read(currentZoneProvider);
-    final arrival = now.add(const Duration(hours: 1));
+    final arrival = time.add(const Duration(hours: 1));
     final clear = [
       for (final zone in WeatherZone.values)
         if (zone != here &&
@@ -273,54 +296,75 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     return clear.firstOrNull;
   }
 
-  Future<void> _finishDrag(List<RankedSpot> cards, AppLanguage lang) async {
-    if (cards.isEmpty) return;
-    final top = cards.first.spot;
-    if (_drag.dy < -80) {
-      setState(() => _drag = Offset.zero);
-      final result = await showDialog<({bool added, DateTime? scheduledAt})>(
-        context: context,
-        builder: (ctx) => _AddSpotDialog(spot: top, lang: lang),
-      );
-      if (result != null && result.added) {
-        final draft = ref.read(routeDraftProvider);
-        if (!draft.any((s) => s.id == top.id)) {
-          ref.read(routeDraftProvider.notifier).state = [...draft, top];
-        }
-        if (result.scheduledAt != null) {
-          final schedule =
-              Map<String, DateTime>.from(ref.read(routeDraftScheduleProvider));
-          schedule[top.id] = result.scheduledAt!;
-          ref.read(routeDraftScheduleProvider.notifier).state = schedule;
-        }
-        final visitAt = result.scheduledAt ?? DateTime.now();
-        await ref
-            .read(savedRoutesProvider.notifier)
-            .add(buildSavedRoute(top, null, scheduledAt: visitAt));
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(savedToTripsLabel(lang, visitAt))),
-        );
-        _settleCurrent();
-      }
-      return;
-    }
-    if (_drag.dy > 80) {
-      ref.read(skippedSpotIdsProvider.notifier).state = {
-        ...ref.read(skippedSpotIdsProvider),
-        top.id,
-      };
-      _settleCurrent();
-      return;
-    }
-    setState(() => _drag = Offset.zero);
+  void _open(RankedSpot ranked) {
+    ref.read(selectedSpotProvider.notifier).state = ranked.spot;
+    ref.read(tabIndexProvider.notifier).state = 1;
   }
 
-  void _settleCurrent() {
-    setState(() {
-      _drag = Offset.zero;
-    });
+  void _skip(RankedSpot ranked) =>
+      ref.read(skippedSpotIdsProvider.notifier).state = {
+        ...ref.read(skippedSpotIdsProvider),
+        ranked.spot.id,
+      };
+
+  /// 언제 갈지 묻는다. 넣기로 하면 저장하는 일을 돌려주고, 카드가 넘어간 뒤에 저장한다.
+  Future<Future<void> Function()?> _askToAdd(RankedSpot ranked) async {
+    final spot = ranked.spot;
+    final lang = ref.read(appLanguageProvider);
+    final result = await showDialog<({bool added, DateTime? scheduledAt})>(
+      context: context,
+      builder: (context) => _AddSpotDialog(spot: spot, lang: lang),
+    );
+    if (result == null || !result.added) return null;
+    return () => _save(spot, result.scheduledAt, lang);
   }
+
+  Future<void> _save(
+      Spot spot, DateTime? scheduledAt, AppLanguage lang) async {
+    final draft = ref.read(routeDraftProvider);
+    if (!draft.any((other) => other.id == spot.id)) {
+      ref.read(routeDraftProvider.notifier).state = [...draft, spot];
+    }
+    if (scheduledAt != null) {
+      ref.read(routeDraftScheduleProvider.notifier).state = {
+        ...ref.read(routeDraftScheduleProvider),
+        spot.id: scheduledAt,
+      };
+    }
+    final visitAt = scheduledAt ?? DateTime.now();
+    await ref
+        .read(savedRoutesProvider.notifier)
+        .add(buildSavedRoute(spot, null, scheduledAt: visitAt));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      margin: EdgeInsets.fromLTRB(
+          16, 0, 16, MediaQuery.paddingOf(context).bottom + 90),
+      content: Text(savedToTripsLabel(lang, visitAt)),
+    ));
+  }
+}
+
+/// 한 시각의 하늘과 안내
+class _Sky {
+  const _Sky({
+    required this.weather,
+    required this.temperature,
+    required this.label,
+    required this.copy,
+    required this.outlook,
+  });
+
+  /// 아직 모르거나 받지 못했으면 null이다.
+  final WeatherCondition? weather;
+  final String temperature;
+  final String label;
+  final String copy;
+
+  /// 6시부터 20시까지의 날씨
+  final List<WeatherCondition?> outlook;
+
+  bool get isBad => weather?.isBad ?? false;
 }
 
 class _Header extends StatelessWidget {
@@ -328,74 +372,148 @@ class _Header extends StatelessWidget {
     required this.flowIndoor,
     required this.lang,
     required this.region,
+    required this.onRefresh,
   });
 
   final bool flowIndoor;
   final AppLanguage lang;
   final SpotRegion region;
+  final VoidCallback onRefresh;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
-        const JejuFlowLogo(size: 44, decorative: true),
+        const JejuFlowLogo(size: 42, decorative: true),
         const SizedBox(width: 10),
         Expanded(
-            child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'JEJUFLOW',
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 1.5,
-                color: AppColors.text2,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'JEJUFLOW',
+                maxLines: 1,
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1,
+                  color: AppColors.text2,
+                ),
               ),
-            ),
-            const SizedBox(height: 3),
-            Text(regionLabelFor(lang, region),
-                style: GoogleFonts.inter(fontSize: 12, color: AppColors.text2)),
-          ],
-        )),
-        const SizedBox(width: 8),
+              Text(
+                regionLabelFor(lang, region),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(fontSize: 13, color: AppColors.text2),
+              ),
+            ],
+          ),
+        ),
         AppChip(
           label: flowIndoor ? _indoorLabel(lang) : _outdoorLabel(lang),
           active: true,
           tone: flowIndoor ? AppChipTone.secondary : AppChipTone.primary,
+        ),
+        IconButton(
+          onPressed: onRefresh,
+          tooltip: _refreshLabel(lang),
+          color: AppColors.text2,
+          icon: const Icon(Icons.refresh_rounded, size: 22),
         ),
       ],
     );
   }
 }
 
-class _ProgressDots extends StatelessWidget {
-  const _ProgressDots({required this.count, required this.index});
+class _TitleRow extends StatelessWidget {
+  const _TitleRow({
+    required this.lang,
+    required this.count,
+    required this.onBackToNow,
+  });
 
+  final AppLanguage lang;
   final int count;
-  final int index;
+
+  /// 다른 시각을 미리 보는 중이 아니면 null이다.
+  final VoidCallback? onBackToNow;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Expanded(
+            child: Text(
+              tr(lang, 'todayFlow'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: appHeadingStyle(lang,
+                  fontSize: 23, height: 1.2, fontWeight: FontWeight.w800),
+            ),
+          ),
+          if (onBackToNow != null)
+            TextButton(
+              onPressed: onBackToNow,
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.accent,
+                minimumSize: const Size(44, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(_backToNowLabel(lang)),
+            )
+          else
+            Text(
+              _countLabel(lang, count),
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppColors.text2,
+              ),
+            ),
+        ],
+      );
+}
+
+class _Buttons extends StatelessWidget {
+  const _Buttons({
+    required this.lang,
+    required this.onSkip,
+    required this.onAdd,
+  });
+
+  final AppLanguage lang;
+  final VoidCallback? onSkip;
+  final VoidCallback? onAdd;
 
   @override
   Widget build(BuildContext context) {
+    final text = GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w800);
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: List.generate(count, (i) {
-        final active = i == index;
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          width: active ? 18 : 4,
-          height: 4,
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          decoration: BoxDecoration(
-            color: i < index
-                ? AppColors.accent
-                : active
-                    ? AppColors.tertiary
-                    : AppColors.separator,
-            borderRadius: BorderRadius.circular(999),
+      children: [
+        Expanded(
+          child: OutlinedButton(
+            onPressed: onSkip,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.text1,
+              backgroundColor: Colors.white,
+              side: BorderSide.none,
+              fixedSize: const Size.fromHeight(48),
+              textStyle: text,
+            ),
+            child: Text(tr(lang, 'skip'), maxLines: 1),
           ),
-        );
-      }),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: FilledButton(
+            onPressed: onAdd,
+            style: FilledButton.styleFrom(
+              fixedSize: const Size.fromHeight(48),
+              textStyle: text,
+            ),
+            child: Text(tr(lang, 'add'), maxLines: 1),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -452,17 +570,46 @@ String _outdoorLabel(AppLanguage lang) => switch (lang) {
       AppLanguage.zh => '户外',
     };
 
-class _StackedSpotCard extends StatelessWidget {
-  const _StackedSpotCard({
+String _dragSunHint(AppLanguage lang) => switch (lang) {
+      AppLanguage.ko => '해를 끌어 보세요',
+      AppLanguage.en => 'Drag the sun',
+      AppLanguage.ja => '太陽を動かしてみて',
+      AppLanguage.zh => '拖动太阳试试',
+    };
+
+String _timeLabel(AppLanguage lang) => switch (lang) {
+      AppLanguage.ko => '추천받을 시각',
+      AppLanguage.en => 'Time to recommend for',
+      AppLanguage.ja => 'おすすめを見る時刻',
+      AppLanguage.zh => '推荐的时间',
+    };
+
+String _refreshLabel(AppLanguage lang) => switch (lang) {
+      AppLanguage.ko => '새로 추천받기',
+      AppLanguage.en => 'Refresh',
+      AppLanguage.ja => 'おすすめを更新',
+      AppLanguage.zh => '换一批推荐',
+    };
+
+String _backToNowLabel(AppLanguage lang) => switch (lang) {
+      AppLanguage.ko => '지금으로',
+      AppLanguage.en => 'Back to now',
+      AppLanguage.ja => '今に戻る',
+      AppLanguage.zh => '回到现在',
+    };
+
+String _countLabel(AppLanguage lang, int count) => switch (lang) {
+      AppLanguage.ko => '$count곳',
+      AppLanguage.en => '$count place${count == 1 ? '' : 's'}',
+      AppLanguage.ja => '$countか所',
+      AppLanguage.zh => '$count处',
+    };
+
+class _SpotCard extends StatelessWidget {
+  const _SpotCard({
     required this.ranked,
     required this.fromHere,
     required this.lang,
-    required this.depth,
-    required this.drag,
-    required this.added,
-    required this.onDragUpdate,
-    required this.onDragEnd,
-    required this.onOpen,
   });
 
   final RankedSpot ranked;
@@ -470,123 +617,77 @@ class _StackedSpotCard extends StatelessWidget {
   /// 이동 시간을 지금 있는 곳에서 쟀는지. 아니면 버스터미널에서 잰 것이다.
   final bool fromHere;
   final AppLanguage lang;
-  final int depth;
-  final Offset drag;
-  final bool added;
-  final ValueChanged<Offset> onDragUpdate;
-  final VoidCallback onDragEnd;
-  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final spot = ranked.spot;
     final weather = ranked.weather;
-    final isTop = depth == 0;
-    final offsetY = depth * 14.0;
-    final scale = 1 - depth * 0.04;
-    return AnimatedPositioned(
-      duration: isTop && drag != Offset.zero
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      top: 8 + offsetY + (isTop ? drag.dy : 0),
-      left: 0,
-      right: 0,
-      child: Transform.scale(
-        scale: scale,
-        child: Opacity(
-          opacity: depth == 2 ? 0.58 : 1,
-          child: GestureDetector(
-            onTap: onOpen,
-            onPanUpdate:
-                isTop ? (details) => onDragUpdate(details.delta) : null,
-            onPanEnd: isTop ? (_) => onDragEnd() : null,
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceLow,
-                borderRadius: BorderRadius.circular(32),
-                border: Border.all(
-                    color: AppColors.separator.withValues(alpha: 0.75)),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.text1.withValues(alpha: 0.08),
-                    blurRadius: 34,
-                    offset: const Offset(0, 18),
-                  ),
-                ],
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: AppColors.separator.withValues(alpha: 0.6)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.text1.withValues(alpha: 0.08),
+            blurRadius: 26,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      ),
+      // 낮은 화면에서는 설명부터 빼고 사진을 줄인다
+      child: LayoutBuilder(
+        builder: (context, box) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: AppSpotImage(spot: spot, height: double.infinity)),
+            const SizedBox(height: 6),
+            Text(
+              spotDisplayName(spot, lang),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: appHeadingStyle(lang,
+                  fontSize: 20, height: 1.2, fontWeight: FontWeight.w800),
+            ),
+            if (box.maxHeight > 210)
+              Text(
+                spotDisplayDescription(spot, lang),
+                maxLines: box.maxHeight > 270 ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                    fontSize: 13, height: 1.4, color: AppColors.text2),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            const SizedBox(height: 6),
+            // 한 줄에 들어가지 않는 표시는 보이지 않는다
+            SizedBox(
+              height: 31,
+              child: Wrap(
+                spacing: 6,
+                clipBehavior: Clip.hardEdge,
                 children: [
-                  AppSpotImage(spot: spot),
-                  const SizedBox(height: 14),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              spotDisplayName(spot, lang),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: appHeadingStyle(
-                                lang,
-                                fontSize: 22,
-                                height: 1.1,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              spotDisplayDescription(spot, lang),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  height: 1.35,
-                                  color: AppColors.text2),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (added)
-                        const AppChip(
-                            label: 'Added', tone: AppChipTone.primary),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      AppChip(
-                          label: travelFromLabel(lang, ranked.travel,
-                              isHere: fromHere),
-                          tone: AppChipTone.outline,
-                          icon: travelIcon(ranked.travel)),
-                      weather == null
-                          ? AppChip(
-                              label: _spotCategoryLabel(lang, spot.category),
-                              tone: AppChipTone.primary)
-                          : AppChip(
-                              label:
-                                  arrivalWeatherLabel(lang, weather.condition),
-                              tone: weather.condition.isBad
-                                  ? AppChipTone.secondary
-                                  : AppChipTone.primary,
-                              icon: weatherIcon(weather.condition)),
-                      AppChip(
-                          label: _spotTypeLabel(lang, spot),
-                          tone: AppChipTone.tertiary),
-                    ],
-                  ),
+                  AppChip(
+                      label: travelFromLabel(lang, ranked.travel,
+                          isHere: fromHere),
+                      tone: AppChipTone.outline,
+                      icon: travelIcon(ranked.travel)),
+                  weather == null
+                      ? AppChip(
+                          label: _spotCategoryLabel(lang, spot.category),
+                          tone: AppChipTone.primary)
+                      : AppChip(
+                          label: arrivalWeatherLabel(lang, weather.condition),
+                          tone: weather.condition.isBad
+                              ? AppChipTone.secondary
+                              : AppChipTone.primary,
+                          icon: weatherIcon(weather.condition)),
+                  AppChip(
+                      label: _spotTypeLabel(lang, spot),
+                      tone: AppChipTone.tertiary),
                 ],
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -635,56 +736,109 @@ String _spotTypeLabel(AppLanguage lang, Spot spot) {
 }
 
 class _NoRecommendations extends StatelessWidget {
-  const _NoRecommendations({required this.lang});
+  const _NoRecommendations({required this.lang, required this.onAgain});
 
   final AppLanguage lang;
 
+  /// 넘긴 곳이 없으면 null이다.
+  final VoidCallback? onAgain;
+
   @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('Flow complete!',
-              style: appHeadingStyle(lang,
-                  fontSize: 22, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          Text('No more recommended spots right now',
-              style: appBodyStyle(lang, fontSize: 13, color: AppColors.text2)),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                switch (lang) {
+                  AppLanguage.ko => '추천을 모두 봤어요',
+                  AppLanguage.en => "That's everything for now",
+                  AppLanguage.ja => 'おすすめをすべて見ました',
+                  AppLanguage.zh => '推荐已全部看完',
+                },
+                textAlign: TextAlign.center,
+                style: appHeadingStyle(lang,
+                    fontSize: 20, fontWeight: FontWeight.w800),
+              ),
+              if (onAgain != null) ...[
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: onAgain,
+                  child: Text(switch (lang) {
+                    AppLanguage.ko => '다시 보기',
+                    AppLanguage.en => 'Start over',
+                    AppLanguage.ja => 'もう一度見る',
+                    AppLanguage.zh => '再看一遍',
+                  }),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
 }
 
-class _WeatherOverlayPainter extends CustomPainter {
-  const _WeatherOverlayPainter({required this.bad});
+/// 시각과 날씨에 따라 바뀌는 하늘
+class _SkyPainter extends CustomPainter {
+  const _SkyPainter({required this.hour, required this.weather});
 
-  final bool bad;
+  final double hour;
+  final WeatherCondition? weather;
+
+  static const _colors = [
+    (6.0, Color(0xFFF9C9B4)),
+    (8.0, Color(0xFFFDE3BE)),
+    (11.0, Color(0xFFCBE8F6)),
+    (14.0, Color(0xFFD6EDF5)),
+    (16.0, Color(0xFFFBE2AE)),
+    (17.5, Color(0xFFFFBE98)),
+    (18.5, Color(0xFFD5C3E0)),
+    (20.0, Color(0xFFB9B8DE)),
+  ];
+
+  Color get _color {
+    // 해가 뜨기 전은 밤하늘과 같다
+    if (hour < _colors.first.$1) return _colors.last.$2;
+    for (var i = 0; i + 1 < _colors.length; i++) {
+      final ((from, a), (to, b)) = (_colors[i], _colors[i + 1]);
+      if (hour <= to) return Color.lerp(a, b, (hour - from) / (to - from))!;
+    }
+    return _colors.last.$2;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (bad) {
-      final paint = Paint()
-        ..color = const Color(0xFF5A7E96).withValues(alpha: 0.18)
-        ..strokeWidth = 1;
-      for (var i = 0; i < 24; i++) {
-        final x = (i * 53 + 11) % size.width;
-        final y = (i * 89 + 17) % size.height;
-        canvas.drawLine(Offset(x, y), Offset(x - 4, y + 14), paint);
-      }
-    } else {
-      canvas.drawCircle(
-        Offset(size.width * .86, 34),
-        108,
-        Paint()..color = const Color(0xFFFFB597).withValues(alpha: 0.24),
-      );
+    final isBad = weather?.isBad ?? false;
+    final top = isBad
+        ? Color.lerp(_color, const Color(0xFFC6D0D6), 0.75)!
+        : weather == WeatherCondition.cloudy
+            ? Color.lerp(_color, const Color(0xFFDDE3E4), 0.35)!
+            : _color;
+    final height = math.min(size.height, 380.0);
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, size.width, height),
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [top, AppColors.bg],
+        ).createShader(Rect.fromLTWH(0, 0, size.width, height)),
+    );
+    if (!isBad) return;
+    final rain = Paint()
+      ..color = const Color(0x525A7E96)
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 30; i++) {
+      final x = (i * 53 + 11) % size.width;
+      final y = (i * 89 + 17) % 310.0;
+      canvas.drawLine(Offset(x, y), Offset(x - 4, y + 14), rain);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _WeatherOverlayPainter oldDelegate) =>
-      oldDelegate.bad != bad;
+  bool shouldRepaint(_SkyPainter old) =>
+      old.hour != hour || old.weather != weather;
 }
 
 class _AddSpotDialog extends StatefulWidget {
@@ -703,7 +857,7 @@ class _AddSpotDialogState extends State<_AddSpotDialog> {
 
   String get _scheduleLabel {
     if (_selectedDate == null) return '';
-    final dateFmt = DateFormat('MMM d (EEE)').format(_selectedDate!);
+    final dateFmt = dateLabel(widget.lang, _selectedDate!);
     if (_selectedTime == null) return dateFmt;
     final h = _selectedTime!.hour.toString().padLeft(2, '0');
     final m = _selectedTime!.minute.toString().padLeft(2, '0');
@@ -802,8 +956,7 @@ class _AddSpotDialogState extends State<_AddSpotDialog> {
                             child: Text(
                               _selectedDate == null
                                   ? tr(lang, 'selectDate')
-                                  : DateFormat('MMM d (EEE)')
-                                      .format(_selectedDate!),
+                                  : dateLabel(lang, _selectedDate!),
                               style: appBodyStyle(lang,
                                   fontSize: 13,
                                   color: _selectedDate != null

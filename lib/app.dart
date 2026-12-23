@@ -299,6 +299,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        if (ref.read(innerBackProvider).close?.call() ?? false) return;
         if (_index != 0) {
           _setTab(0);
           return;
@@ -341,8 +342,10 @@ class _MainShellState extends ConsumerState<MainShell> {
         extendBody: true,
         body: Stack(
           children: [
+            // 지도를 끌거나 추천 카드를 옆으로 넘길 때 탭이 함께 넘어가지 않게 한다
             PageView(
               controller: _pageController,
+              physics: const NeverScrollableScrollPhysics(),
               onPageChanged: (page) {
                 setState(() => _index = page);
                 ref.read(tabIndexProvider.notifier).state = page;

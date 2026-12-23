@@ -53,6 +53,37 @@ void main() {
     expect(jsonDecode(box.get('saved_routes_unreadable')!), ['{"id":"broken"}']);
   });
 
+  test('하루에서 빼도 다른 날에 넣은 같은 장소는 남고, 되돌릴 수 있다', () async {
+    final first = savedRoute('beach', day);
+    final again = savedRoute('beach', DateTime(2026, 12, 25))
+        .copyWith(id: 'beach-again');
+    await box.put('saved_routes', encodeSavedRoutes([first, again]));
+    final container = open();
+    final routes = container.read(savedRoutesProvider.notifier);
+    final before = await container.read(savedRoutesProvider.future);
+
+    await routes.remove('beach');
+    expect(storedIds(), ['beach-again']);
+
+    await routes.restore(before);
+    expect(storedIds(), ['beach', 'beach-again']);
+  });
+
+  test('머무는 시간과 새로 넣은 일정을 저장한다', () async {
+    await box.put('saved_routes',
+        encodeSavedRoutes([savedRoute('a', day), savedRoute('b', day)]));
+    final routes = open().read(savedRoutesProvider.notifier);
+    await routes.setStay('a', 130);
+    final later = day.add(const Duration(hours: 15));
+    await routes.updateDay(
+        [savedRoute('b', later), savedRoute('new', later)]);
+
+    final stored = decodeSavedRoutes(box.get('saved_routes')).routes;
+    expect(stored.map((route) => route.id), ['new', 'a', 'b']);
+    expect(stored[1].stayMinutes, 130);
+    expect(stored[2].savedAt, later);
+  });
+
   test('순서를 바꾸면 선택한 날짜의 방문 시각만 서로 바뀐다', () async {
     final other = savedRoute('other-day', DateTime(2026, 12, 25, 9));
     await box.put(

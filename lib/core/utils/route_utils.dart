@@ -1,8 +1,10 @@
 import '../models/bus_arrival.dart';
 import '../models/saved_route.dart';
 import '../models/spot.dart';
+import '../models/trip.dart';
 import 'jeju_travel.dart';
 import 'time_utils.dart';
+import 'trip_finder.dart';
 
 class DayPlanItem {
   const DayPlanItem({
@@ -26,8 +28,19 @@ class DayPlanItem {
   final GeoPoint? point;
 
   /// 앞 장소에서 오는 길. 첫 장소이거나 위치를 모르면 null이다.
-  final Travel? travel;
+  final Trip? travel;
   final int order;
+
+  /// 앞 장소를 나서는 시각. 방문 시각까지 여유가 있으면 앞 장소에서 더 머물다 나선다.
+  DateTime? get setOff => switch (travel) {
+        null => null,
+        final travel => arrival.subtract(Duration(minutes: travel.minutes)),
+      };
+
+  /// 정해 둔 시각보다 늦게 도착하는 시간(분)
+  int get lateMinutes => hasVisitTime(route)
+      ? arrival.difference(route.savedAt).inMinutes
+      : 0;
 
   /// 비를 맞는 곳인지. 확인하지 못했으면 null이다.
   bool? get isOutdoor => switch (spot?.category ?? route.category) {
@@ -110,8 +123,12 @@ SavedRoute buildSavedRoute(Spot spot, BusArrival? busArrival,
       maxKrw: (totalMinutes * 900).round(),
     );
 
+/// 하루 일정을 시각 순서로 놓고 도착할 시각을 셈한다. [choices]는 이동마다 고른 방법이다.
 List<DayPlanItem> buildDayPlan(
-    List<SavedRoute> routes, Map<String, Spot> spots) {
+  List<SavedRoute> routes,
+  Map<String, Spot> spots, {
+  TripChoices choices = const {},
+}) {
   final sorted = _byVisitTime(routes);
   final items = <DayPlanItem>[];
   DateTime? previousDeparture;
@@ -121,7 +138,7 @@ List<DayPlanItem> buildDayPlan(
     final spot = spots[route.spotId];
     final point = _pointOf(route, spot);
     final travel = previousPoint != null && point != null
-        ? estimateTravel(previousPoint, point)
+        ? chosenTrip(previousPoint, point, choices)
         : null;
     final visitTime = visitTimeOf(route);
     final earliestArrival =
@@ -130,7 +147,8 @@ List<DayPlanItem> buildDayPlan(
         earliestArrival != null && earliestArrival.isAfter(visitTime)
             ? earliestArrival
             : visitTime;
-    final stayMinutes = spot == null ? 70 : estimateVisitMinutes(spot);
+    final stayMinutes = route.stayMinutes ??
+        (spot == null ? _defaultStayMinutes : estimateVisitMinutes(spot));
     final departure = arrival.add(Duration(minutes: stayMinutes));
 
     items.add(DayPlanItem(
@@ -150,6 +168,9 @@ List<DayPlanItem> buildDayPlan(
 
   return items;
 }
+
+/// 어떤 곳인지 자세히 모르는 장소에 머무는 시간
+const _defaultStayMinutes = 70;
 
 /// 시각을 정하지 않은 일정이 시작하는 시각
 const dayStartHour = 9;
@@ -198,6 +219,38 @@ List<SavedRoute> reorderVisits(
     for (final route in routes)
       if (moved.contains(route.id) && next.moveNext()) next.current else route
   ];
+}
+
+/// [route]를 [after]번째 장소 바로 다음에 넣은 하루. 뒤 일정은 그 시각까지 닿지 못할 때만
+/// 닿는 시각으로 밀린다.
+List<SavedRoute> insertVisit(
+  List<DayPlanItem> plan,
+  SavedRoute route,
+  int after, {
+  TripChoices choices = const {},
+}) {
+  final visits = [for (final item in plan) item.route]
+    ..insert(after + 1, route);
+  var point = plan[after].point;
+  var leaving = plan[after].departure;
+  for (var i = after + 1; i < visits.length; i++) {
+    final visit = visits[i];
+    final spot = i > after + 1 ? plan[i - 1].spot : null;
+    final next = _pointOf(visit, spot);
+    final travel = point == null || next == null
+        ? 0
+        : chosenTrip(point, next, choices).minutes;
+    final earliest = leaving.add(Duration(minutes: travel));
+    final arrival =
+        earliest.isAfter(visit.savedAt) ? earliest : visit.savedAt;
+    visits[i] = visit.copyWith(savedAt: arrival);
+    final stay = i > after + 1
+        ? plan[i - 1].stayMinutes
+        : visit.stayMinutes ?? _defaultStayMinutes;
+    leaving = arrival.add(Duration(minutes: stay));
+    point = next ?? point;
+  }
+  return visits;
 }
 
 int estimateVisitMinutes(Spot spot) {

@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jejuflow/core/models/saved_route.dart';
 import 'package:jejuflow/core/models/spot.dart';
-import 'package:jejuflow/core/utils/jeju_travel.dart';
 import 'package:jejuflow/core/utils/route_utils.dart';
+import 'package:jejuflow/core/utils/trip_finder.dart';
 
 import 'support/saved_route_fixture.dart';
 
@@ -157,7 +157,7 @@ void main() {
         savedRoute('east', at, lat: 33.46, lng: 126.94),
       ], const {});
 
-      final travel = estimateTravel(plan[0].point!, plan[1].point!);
+      final travel = findTrips(plan[0].point!, plan[1].point!).first;
       expect(plan[0].travel, isNull);
       expect(plan[1].travel!.minutes, travel.minutes);
       expect(
@@ -206,6 +206,38 @@ void main() {
       final restored = SavedRoute.fromJson(route.toJson());
       expect(restored.category, SpotCategory.outdoor);
       expect(restored.isMeal, isTrue);
+    });
+
+    test('머무는 시간을 정하면 그만큼 머물고, 다음 도착이 밀린다', () {
+      final at = DateTime(2026, 12, 24, 10);
+      final routes = [
+        savedRoute('a', at, lat: 33.51, lng: 126.53),
+        savedRoute('b', at, lat: 33.54, lng: 126.67),
+      ];
+      final before = buildDayPlan(routes, const {});
+      final after = buildDayPlan(
+          [routes[0].copyWith(stayMinutes: 120), routes[1]], const {});
+      expect(before[0].stayMinutes, 70);
+      expect(after[0].stayMinutes, 120);
+      expect(after[1].arrival.difference(before[1].arrival).inMinutes, 50);
+      expect(after[1].setOff, after[0].departure);
+    });
+
+    test('사이에 끼워 넣으면 닿지 못하는 뒤 일정만 뒤로 민다', () {
+      final day = DateTime(2026, 12, 24);
+      DateTime at(int hour) => day.add(Duration(hours: hour));
+      final plan = buildDayPlan([
+        savedRoute('a', at(9), lat: 33.51, lng: 126.53),
+        savedRoute('b', at(11), lat: 33.54, lng: 126.67),
+        savedRoute('c', at(20), lat: 33.51, lng: 126.53),
+      ], const {});
+      final stop = savedRoute('new', at(10), lat: 33.525, lng: 126.60);
+      final next =
+          buildDayPlan(insertVisit(plan, stop, 0), const {});
+      expect(next.map((item) => item.route.id), ['a', 'new', 'b', 'c']);
+      expect(next[2].arrival.isAfter(at(11)), isTrue);
+      expect(next[3].arrival, at(20));
+      expect(next.map((item) => item.lateMinutes), everyElement(0));
     });
 
     test('방문 시각이 같으면 저장된 순서를 지킨다', () {
