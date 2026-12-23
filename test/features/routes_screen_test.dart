@@ -73,7 +73,7 @@ void main() {
   Future<ProviderContainer> open(
     WidgetTester tester, {
     AppLanguage language = AppLanguage.ko,
-    Size size = const Size(390, 1700),
+    Size size = const Size(390, 2200),
     double textScale = 1,
     Map<WeatherZone, ZoneForecast> forecasts = const {},
   }) async {
@@ -92,8 +92,11 @@ void main() {
       container: container,
       child: MaterialApp(
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(textScale)),
+          // 지도의 구름과 귤이 계속 움직여 화면이 멈추지 않는다
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: true,
+          ),
           child: child!,
         ),
         home: const RoutesScreen(),
