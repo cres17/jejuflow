@@ -1,7 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jejuflow/core/models/forecast.dart';
 import 'package:jejuflow/core/models/weather.dart';
 import 'package:jejuflow/core/utils/kma_forecast.dart';
-import 'package:jejuflow/core/utils/weather_utils.dart';
 
 /// 14시 발표처럼 [firstHour]시부터 시작하는 응답을 만든다.
 List<Map<String, String>> forecast(String date, int firstHour,
@@ -23,37 +25,62 @@ List<Map<String, String>> forecast(String date, int firstHour,
     ];
 
 void main() {
-  group('forecastAt', () {
-    test('발표 직후에는 다음 정시 예보를 써서 비를 맑음으로 바꾸지 않는다', () {
-      final items = forecast('20261223', 15, pty: '1');
-      final now = forecastAt(items, DateTime.utc(2026, 12, 23, 14, 20));
-      expect(now['PTY'], '1');
-      expect(now['TMP'], '11');
-      expect(
-        classifyWeather(now['PTY']!, double.parse(now['WSD']!), now['SKY']!),
-        WeatherCondition.rain,
+  // 한국 시각을 실제 시점으로 바꾼다
+  DateTime korea(int day, int hour, [int minute = 0]) =>
+      DateTime.utc(2026, 12, day, hour - 9, minute);
+
+  ZoneForecast zone(List<Map<String, String>> items) => ZoneForecast(
+        issued: '202612231400',
+        fetchedAt: korea(23, 14),
+        hours: hourlyForecast(items),
       );
+
+  group('ZoneForecast.at', () {
+    test('발표 직후에는 다음 정시 예보를 써서 비를 맑음으로 바꾸지 않는다', () {
+      final hour = zone(forecast('20261223', 15, pty: '1')).at(korea(23, 14, 20));
+      expect(hour?.condition, WeatherCondition.rain);
+      expect(hour?.temperature, '11°C');
     });
 
-    test('현재 시각의 예보가 있으면 그 값을 쓴다', () {
-      final items = forecast('20261223', 15, pty: '0');
-      expect(forecastAt(items, DateTime.utc(2026, 12, 23, 16, 59))['TMP'], '12');
+    test('그 시각의 예보가 있으면 그 값을 쓴다', () {
+      final hour = zone(forecast('20261223', 15, pty: '0')).at(korea(23, 16, 59));
+      expect(hour?.temperature, '12°C');
     });
 
-    test('같은 시각이라도 지난 날짜의 예보는 쓰지 않는다', () {
-      final items = [
+    test('같은 시각이라도 다른 날짜의 예보는 쓰지 않는다', () {
+      final hour = zone([
         ...forecast('20261222', 9, pty: '1'),
         ...forecast('20261223', 9, pty: '0'),
-      ];
-      expect(forecastAt(items, DateTime.utc(2026, 12, 23, 9))['PTY'], '0');
+      ]).at(korea(23, 9));
+      expect(hour?.condition, WeatherCondition.cloudy);
     });
 
-    test('현재 이후의 예보가 없으면 맑음으로 채우지 않고 실패로 알린다', () {
-      final now = DateTime.utc(2026, 12, 23, 23);
-      expect(() => forecastAt(const [], now), throwsFormatException);
-      expect(() => forecastAt(forecast('20261223', 9, pty: '0'), now),
-          throwsFormatException);
+    test('예보가 없는 때는 맑음으로 채우지 않는다', () {
+      expect(zone(const []).at(korea(23, 23)), isNull);
+      expect(zone(forecast('20261223', 9, pty: '0')).at(korea(23, 23)), isNull);
     });
+
+    test('항목이 잘린 시각은 비가 없는 것으로 읽지 않는다', () {
+      final items = forecast('20261223', 15, pty: '1', hours: 1)
+        ..removeWhere((item) => item['category'] == 'PTY');
+      expect(hourlyForecast(items), isEmpty);
+    });
+
+    test('저장했다가 읽어도 같은 예보다', () {
+      final saved = zone(forecast('20261223', 15, pty: '1')).toJson();
+      final restored = ZoneForecast.fromJson(jsonDecode(jsonEncode(saved)));
+      expect(restored.issued, '202612231400');
+      expect(restored.hours, hasLength(3));
+      expect(restored.at(korea(23, 15))?.condition, WeatherCondition.rain);
+      expect(restored.at(korea(23, 15))?.wind, 3.5);
+    });
+  });
+
+  test('기상청이 공개한 격자 좌표와 같다', () {
+    // 서울시청, 제주시청, 부산시청
+    expect(kmaGrid(37.5665, 126.9780), (nx: 60, ny: 127));
+    expect(kmaGrid(33.4996, 126.5312), (nx: 53, ny: 38));
+    expect(kmaGrid(35.1796, 129.0756), (nx: 98, ny: 76));
   });
 
   group('kmaBaseDateTime', () {

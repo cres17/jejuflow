@@ -1,6 +1,16 @@
 import 'package:flutter/material.dart';
 
-enum WeatherCondition { clear, cloudy, rain, windy, storm }
+enum WeatherCondition {
+  clear,
+  cloudy,
+  rain,
+  windy,
+  storm;
+
+  /// 야외 일정을 미루는 편이 나은 날씨
+  bool get isBad => this == rain || this == windy || this == storm;
+}
+
 enum TimeOfDay { morning, noon, afternoon, evening, night }
 
 class WeatherData {
@@ -26,10 +36,7 @@ class WeatherData {
     required this.accentColor,
   });
 
-  bool get isBad =>
-      condition == WeatherCondition.rain ||
-      condition == WeatherCondition.windy ||
-      condition == WeatherCondition.storm;
+  bool get isBad => condition.isBad;
 
   IconData get iconData {
     switch (condition) {

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 
+import 'spot.dart';
+
 class RouteStep {
   final String type; // start | walk | bus | arrive
   final String icon;
@@ -49,6 +51,12 @@ class SavedRoute {
   final String? contentId;
   final String? photoUrl;
 
+  /// 실내인지 야외인지. 이 정보를 저장하기 전에 담은 일정은 null이다.
+  final SpotCategory? category;
+
+  /// 음식점이나 카페인지. 끼니 시간이 옮겨지지 않게 하는 데 쓴다.
+  final bool isMeal;
+
   const SavedRoute({
     required this.id,
     required this.spotId,
@@ -64,6 +72,8 @@ class SavedRoute {
     this.koreanName,
     this.contentId,
     this.photoUrl,
+    this.category,
+    this.isMeal = false,
   });
 
   SavedRoute copyWith({
@@ -81,6 +91,8 @@ class SavedRoute {
     String? koreanName,
     String? contentId,
     String? photoUrl,
+    SpotCategory? category,
+    bool? isMeal,
   }) {
     return SavedRoute(
       id: id ?? this.id,
@@ -97,6 +109,8 @@ class SavedRoute {
       koreanName: koreanName ?? this.koreanName,
       contentId: contentId ?? this.contentId,
       photoUrl: photoUrl ?? this.photoUrl,
+      category: category ?? this.category,
+      isMeal: isMeal ?? this.isMeal,
     );
   }
 
@@ -115,6 +129,8 @@ class SavedRoute {
         'koreanName': koreanName,
         'contentId': contentId,
         'photoUrl': photoUrl,
+        'category': category?.name,
+        'isMeal': isMeal,
       });
 
   factory SavedRoute.fromJson(String raw) {
@@ -134,6 +150,8 @@ class SavedRoute {
       koreanName: j['koreanName'] as String?,
       contentId: j['contentId'] as String?,
       photoUrl: j['photoUrl'] as String?,
+      category: SpotCategory.values.asNameMap()[j['category']],
+      isMeal: j['isMeal'] == true,
     );
   }
 }

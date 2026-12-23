@@ -1,10 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:intl/intl.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import '../core/models/spot.dart';
 import '../core/models/weather.dart';
+import '../core/models/forecast.dart';
 import '../core/models/bus_arrival.dart';
 import '../core/models/saved_route.dart';
 import '../core/models/saved_routes_codec.dart';
@@ -17,6 +18,8 @@ import '../core/services/transit_service.dart';
 import '../core/services/tour_service.dart';
 import '../core/services/color_extract_service.dart';
 import '../core/services/local_notification_service.dart';
+import '../core/utils/flow_planner.dart';
+import '../core/utils/jeju_travel.dart';
 import '../core/utils/location_utils.dart';
 import '../core/utils/route_utils.dart';
 import '../core/utils/weather_utils.dart';
@@ -216,14 +219,26 @@ String tr(AppLanguage lang, String key) {
   return values[key]?[lang] ?? values[key]?[AppLanguage.en] ?? key;
 }
 
+/// 지금 있는 곳. 위치를 모르거나 제주 밖이면 null이다.
+final positionProvider = StateProvider<GeoPoint?>((ref) => null);
+
 // Region selected from device location (Jeju City is the fallback).
-final regionProvider = StateProvider<SpotRegion>((ref) => SpotRegion.jejuCity);
+final regionProvider =
+    Provider<SpotRegion>((ref) => regionOf(ref.watch(positionProvider)));
+
+const _busTerminal = (lat: 33.4996, lng: 126.5147);
+
+/// 이동 시간을 재기 시작하는 곳. 위치를 모르면 제주버스터미널이다.
+final travelOriginProvider =
+    Provider<({GeoPoint point, bool isHere})>((ref) {
+  final position = ref.watch(positionProvider);
+  return (point: position ?? _busTerminal, isHere: position != null);
+});
 
 // App initialization: region, weather, saved routes, reminders, and prefetch.
 final appInitProvider = FutureProvider<void>((ref) async {
-  final region = await detectRegion();
-  ref.read(regionProvider.notifier).state = region;
-  await ref.read(weatherProvider(region).future);
+  ref.read(positionProvider.notifier).state = await detectPosition();
+  await ref.read(weatherProvider(ref.read(currentZoneProvider)).future);
   final box = Hive.box<String>('cache');
   if (box.get('notifications:weather') == 'true') {
     await box.put('notifications:weather', 'false');
@@ -256,15 +271,39 @@ final appInitProvider = FutureProvider<void>((ref) async {
   ]));
 });
 
-// Weather state for the active region.
+/// 지금 있는 곳이 속한 날씨 지역. 위치를 모르면 제주시다.
+final currentZoneProvider = Provider<WeatherZone>((ref) {
+  final position = ref.watch(positionProvider);
+  return position == null ? WeatherZone.north : WeatherZone.of(position);
+});
+
+/// 지역별 시간 예보. 받지 못했으면 null이다.
+final zoneForecastProvider =
+    FutureProvider.family<ZoneForecast?, WeatherZone>((ref, zone) {
+  return WeatherService.fetchForecast(zone);
+});
+
+/// 네 지역의 시간 예보. 받지 못한 지역은 빠진다.
+final islandForecastProvider =
+    FutureProvider<Map<WeatherZone, ZoneForecast>>((ref) async {
+  final forecasts = await Future.wait([
+    for (final zone in WeatherZone.values)
+      ref.watch(zoneForecastProvider(zone).future),
+  ]);
+  return {
+    for (final (index, zone) in WeatherZone.values.indexed)
+      if (forecasts[index] case final forecast?) zone: forecast,
+  };
+});
+
 final weatherProvider =
-    FutureProvider.family<WeatherData, SpotRegion>((ref, region) async {
-  return WeatherService.fetchWeather(region);
+    FutureProvider.family<WeatherData, WeatherZone>((ref, zone) async {
+  return WeatherService.currentWeather(
+      await ref.watch(zoneForecastProvider(zone).future));
 });
 
 final currentWeatherProvider = Provider<AsyncValue<WeatherData>>((ref) {
-  final region = ref.watch(regionProvider);
-  return ref.watch(weatherProvider(region));
+  return ref.watch(weatherProvider(ref.watch(currentZoneProvider)));
 });
 
 // Real-time bus arrivals by stop ID.
@@ -497,74 +536,86 @@ final allPlaceSpotsProvider =
     FutureProvider.family<List<Spot>, PlaceType>((ref, type) async {
   final language = ref.watch(appLanguageProvider);
   final languageCode = tourLanguageCode(language);
-  final apiType = type == PlaceType.cafe ? PlaceType.restaurant : type;
   final places = await TourService.fetchAllPlaces(
-    apiType,
+    type,
     numOfRows: 100,
     maxPages: 100,
     arrange: 'A',
     language: languageCode,
   );
-  final filteredPlaces = places.where((place) {
-    if (type == PlaceType.cafe) return place.looksLikeCafe;
-    if (type == PlaceType.restaurant) return !place.looksLikeCafe;
-    return true;
-  });
-  final apiSpots = filteredPlaces
+  final apiSpots = places
+      .where((place) => place.contentId.isNotEmpty)
       .map((place) => _tourPlaceToSpot(place, type, language))
-      .where((spot) => spot.contentId.isNotEmpty)
+      .nonNulls
       .toList();
   if (apiSpots.isNotEmpty) return apiSpots;
   if (type != PlaceType.tourist) return const [];
   return kSpots;
 });
 
-final apiRecommendedSpotsProvider = FutureProvider<List<Spot>>((ref) async {
+/// 지금 출발하면 갈 만한 곳. 화면에서 담거나 넘긴 곳을 빼도 남도록 넉넉히 고른다.
+final recommendedSpotsProvider = FutureProvider<List<RankedSpot>>((ref) async {
   final seed = ref.watch(appOpenSeedProvider);
-  final draftIds = ref.watch(routeDraftProvider).map((spot) => spot.id).toSet();
-  final skippedIds = ref.watch(skippedSpotIdsProvider);
-  final language = ref.watch(appLanguageProvider);
-  final languageCode = tourLanguageCode(language);
-  final pageNo = seed % 5 + 1;
-  final places = await Future.wait([
-    TourService.fetchPlaces(
-      PlaceType.tourist,
-      pageNo: pageNo,
-      numOfRows: 12,
-      arrange: 'R',
-      language: languageCode,
-    ),
-    TourService.fetchPlaces(
-      PlaceType.restaurant,
-      pageNo: pageNo,
-      numOfRows: 8,
-      arrange: 'R',
-      language: languageCode,
-    ),
-    TourService.fetchPlaces(
-      PlaceType.cafe,
-      pageNo: pageNo + 1,
-      numOfRows: 6,
-      arrange: 'R',
-      language: languageCode,
-    ),
+  final origin = ref.watch(travelOriginProvider).point;
+  final spots = await Future.wait([
+    for (final type in PlaceType.values)
+      ref.watch(allPlaceSpotsProvider(type).future),
   ]);
-  final random = math.Random(seed);
-  final mapped = [
-    ...places[0]
-        .map((place) => _tourPlaceToSpot(place, PlaceType.tourist, language)),
-    ...places[1].map(
-        (place) => _tourPlaceToSpot(place, PlaceType.restaurant, language)),
-    ...places[2]
-        .map((place) => _tourPlaceToSpot(place, PlaceType.cafe, language)),
-  ]
-      .where((spot) => spot.contentId.isNotEmpty)
-      .where((spot) => !draftIds.contains(spot.id))
-      .where((spot) => !skippedIds.contains(spot.id))
-      .where((spot) => !kSpotById.containsKey(spot.id))
-      .toList()
-    ..shuffle(random);
-  return mapped.take(20).toList();
+  return rankSpots(
+    spots.expand((list) => list),
+    origin: origin,
+    now: DateTime.now(),
+    seed: seed,
+    forecasts: await ref.watch(islandForecastProvider.future),
+    limit: 60,
+  );
+});
+
+/// 여행 일정을 날짜별로 묶는 키
+String dayKeyOf(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
+
+/// 하루 일정의 동선과, 그날 날씨까지 보고 내놓는 제안.
+class DayFlow {
+  const DayFlow({
+    required this.plan,
+    required this.forecasts,
+    required this.suggestion,
+    required this.detours,
+  });
+
+  final List<DayPlanItem> plan;
+  final Map<WeatherZone, ZoneForecast> forecasts;
+
+  /// 더 나은 순서. 지금 순서로 충분하면 null이다.
+  final FlowSuggestion? suggestion;
+
+  /// 동선에서 크게 벗어나지 않고 들를 만한 곳
+  final List<DetourSpot> detours;
+}
+
+final dayFlowProvider =
+    Provider.autoDispose.family<DayFlow, String>((ref, dayKey) {
+  final routes = ref.watch(savedRoutesProvider).valueOrNull ?? const [];
+  final plan = buildDayPlan(
+    routes.where((route) => dayKeyOf(route.savedAt) == dayKey).toList(),
+    kSpotById,
+  );
+  final forecasts = ref.watch(islandForecastProvider).valueOrNull ?? const {};
+  final now = DateTime.now();
+  return DayFlow(
+    plan: plan,
+    forecasts: forecasts,
+    suggestion: suggestFlow(plan, forecasts: forecasts, now: now),
+    detours: findDetours(
+      plan,
+      [
+        for (final type in PlaceType.values)
+          ...?ref.watch(allPlaceSpotsProvider(type)).valueOrNull,
+      ],
+      forecasts: forecasts,
+      now: now,
+    ),
+  );
 });
 
 String tourLanguageCode(AppLanguage language) {
@@ -1349,10 +1400,11 @@ TourPlace _spotToPlace(Spot spot) {
   );
 }
 
-Spot _tourPlaceToSpot(TourPlace place, PlaceType type, AppLanguage language) {
-  final lat = place.lat ?? 33.38;
-  final lng = place.lng ?? 126.55;
-  final hash = place.contentId.hashCode.abs();
+/// 좌표가 없는 장소는 거리를 재거나 길을 찾을 수 없어 null이다.
+Spot? _tourPlaceToSpot(
+    TourPlace place, PlaceType type, AppLanguage language) {
+  final (lat, lng) = (place.lat, place.lng);
+  if (lat == null || lng == null) return null;
   final typeTag = switch (type) {
     PlaceType.tourist => 'tourism',
     PlaceType.restaurant => 'restaurant',
@@ -1377,14 +1429,13 @@ Spot _tourPlaceToSpot(TourPlace place, PlaceType type, AppLanguage language) {
     nameEn: place.title,
     emoji: '',
     sub: place.addr.isEmpty ? fallbackSub : place.addr,
-    category:
-        type == PlaceType.tourist ? SpotCategory.outdoor : SpotCategory.indoor,
+    category: type == PlaceType.tourist && !place.looksIndoor
+        ? SpotCategory.outdoor
+        : SpotCategory.indoor,
     region: lat < 33.33 ? SpotRegion.seogwipo : SpotRegion.jejuCity,
     nearestStop: place.addr.isEmpty ? 'Nearby stop' : place.addr,
     stopId: '',
     busRoutes: ['KakaoMap'],
-    walkMinutes: 5 + hash % 8,
-    busWaitMinutes: 10 + hash % 18,
     bgColor: AppColors.greenBg,
     accentColor: AppColors.accent,
     fee: 0,

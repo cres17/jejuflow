@@ -1,3 +1,8 @@
+import 'dart:math' as math;
+
+import '../models/forecast.dart';
+import 'weather_utils.dart';
+
 /// 기상청 단기예보의 발표 시각과 예보 시각은 모두 한국 시간이다.
 /// 해외에서 여행을 준비하는 기기에서도 같은 값을 쓰도록 기기 시간대 대신 UTC+9로 계산한다.
 DateTime kstNow([DateTime? now]) =>
@@ -18,24 +23,53 @@ Map<String, String> _slot(DateTime day, int hour) => {
       'time': '${_two(hour)}00',
     };
 
-/// [kst]에 해당하는 예보를 항목 코드(PTY·SKY·WSD·TMP…)별 값으로 돌려준다.
+/// 예보 시각의 키. 한국 시간의 연월일시다.
+String kmaHourKey(DateTime kst) =>
+    '${kst.year}${_two(kst.month)}${_two(kst.day)}${_two(kst.hour)}';
+
+/// 단기예보 응답을 시각별로 묶는다. 하늘·강수·바람이 다 있는 시각만 쓴다.
 ///
-/// 발표에는 발표 시각 다음 정시부터 들어 있다. 14시 발표에는 14시 예보가 없으므로,
-/// 현재 시각의 예보가 없으면 그 뒤의 가장 이른 예보를 쓴다. 현재 이후의 예보가 하나도
-/// 없으면 기본값으로 채우지 않고 [FormatException]을 던진다.
-Map<String, String> forecastAt(List<dynamic> items, DateTime kst) {
-  final now =
-      '${kst.year}${_two(kst.month)}${_two(kst.day)}${_two(kst.hour)}00';
+/// 한 번에 받는 개수에 걸려 마지막 시각의 항목이 잘리면 비가 맑음으로 읽힐 수 있다.
+Map<String, HourForecast> hourlyForecast(List<dynamic> items) {
   final slots = <String, Map<String, String>>{};
   for (final item in items.whereType<Map<dynamic, dynamic>>()) {
     final slot = '${item['fcstDate']}${item['fcstTime']}';
-    if (slot.length != now.length || slot.compareTo(now) < 0) continue;
-    (slots[slot] ??= {})['${item['category']}'] = '${item['fcstValue']}';
+    if (slot.length != 12) continue;
+    (slots[slot.substring(0, 10)] ??= {})['${item['category']}'] =
+        '${item['fcstValue']}';
   }
-  if (slots.isEmpty) {
-    throw const FormatException('No forecast for the current hour');
+  final hours = <String, HourForecast>{};
+  for (final MapEntry(key: hour, value: values) in slots.entries) {
+    final (rain, sky) = (values['PTY'], values['SKY']);
+    final wind = double.tryParse(values['WSD'] ?? '');
+    if (rain == null || sky == null || wind == null) continue;
+    final temperature = values['TMP'];
+    hours[hour] = HourForecast(
+      condition: classifyWeather(rain, wind, sky),
+      temperature: temperature == null ? null : '$temperature°C',
+      wind: wind,
+    );
   }
-  return slots[slots.keys.reduce((a, b) => a.compareTo(b) <= 0 ? a : b)]!;
+  return hours;
+}
+
+/// 위도와 경도를 기상청 동네예보 격자로 바꾼다. 기상청이 공개한 람베르트 정각원추도법 식이다.
+({int nx, int ny}) kmaGrid(double lat, double lng) {
+  const radian = math.pi / 180;
+  const earth = 6371.00877 / 5;
+  const parallel1 = 30 * radian;
+  const parallel2 = 60 * radian;
+  double half(double angle) => math.tan(math.pi / 4 + angle / 2);
+  final n = math.log(math.cos(parallel1) / math.cos(parallel2)) /
+      math.log(half(parallel2) / half(parallel1));
+  final f = math.pow(half(parallel1), n) * math.cos(parallel1) / n;
+  double radius(double angle) => earth * f / math.pow(half(angle), n);
+  final r = radius(lat * radian);
+  final theta = (lng - 126) * radian * n;
+  return (
+    nx: (r * math.sin(theta) + 43.5).floor(),
+    ny: (radius(38 * radian) - r * math.cos(theta) + 136.5).floor(),
+  );
 }
 
 String _two(int value) => value.toString().padLeft(2, '0');

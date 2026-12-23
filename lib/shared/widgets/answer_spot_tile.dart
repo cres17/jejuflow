@@ -23,7 +23,7 @@ class AnswerSpotTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final totalMin   = busWaitMinutes + spot.walkMinutes;
+    final totalMin   = busWaitMinutes + (spot.walkMinutes ?? 0);
     final arriveAt   = formatArrivalTime(totalMin);
     final photoUrl   = ref.watch(spotPhotoUrlProvider(spot.id));
     final crowd      = ref.watch(crowdProvider(spot.contentId));

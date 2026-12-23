@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import '../constants/api_keys.dart';
 import '../models/place.dart';
@@ -61,7 +61,8 @@ class RelatedSpot {
 }
 
 class TourService {
-  static final _dio = Dio(BaseOptions(
+  @visibleForTesting
+  static final dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 10),
     receiveTimeout: const Duration(seconds: 10),
     responseType: ResponseType.json,
@@ -84,7 +85,13 @@ class TourService {
       '_type': 'json',
       ...params,
     });
-    return ApiHttp.getUri(_dio, uri);
+    return ApiHttp.getUri(dio, uri);
+  }
+
+  static String? _resultCode(dynamic data) {
+    final response = data is Map ? data['response'] : null;
+    final header = response is Map ? response['header'] : null;
+    return header is Map ? header['resultCode']?.toString() : null;
   }
 
   static List<dynamic> _items(dynamic data) {
@@ -127,46 +134,56 @@ class TourService {
       _placesFromJson,
     );
     if (cached != null) return _matchingPlaces(cached, type);
-    try {
-      final contentTypeId = switch (type) {
-        PlaceType.tourist => _touristContentTypeId(sourceLanguage),
-        PlaceType.restaurant => _foodContentTypeId(sourceLanguage),
-        PlaceType.cafe => _foodContentTypeId(sourceLanguage),
-      };
-      final params = {
-        'pageNo': pageNo.toString(),
-        'numOfRows': numOfRows.toString(),
-        'areaCode': '39',
-        'arrange': arrange,
-      };
-      if (contentTypeId.isNotEmpty) {
-        params['contentTypeId'] = contentTypeId;
-      }
-
-      final res = await _get(
-          '/B551011/${_serviceName(sourceLanguage)}/areaBasedList2', params);
-
-      if (res.statusCode != 200) {
-        _logApiError('Tour areaBasedList2', res);
-        return [];
-      }
-
-      final result = _items(res.data)
-          .whereType<Map>()
-          .map((e) => TourPlace.fromApi(Map<String, dynamic>.from(e)))
-          .where((place) => _isPlaceTypeMatch(place, type))
-          .toList();
-      if (result.isNotEmpty) {
-        await CacheService.set(cacheKey, _placesToJson(result));
-      }
-      return result;
-    } catch (e) {
-      debugPrint('Tour places error: $e');
+    final page = await _fetchPage(
+      _contentTypeId(type, sourceLanguage),
+      pageNo: pageNo,
+      numOfRows: numOfRows,
+      arrange: arrange,
+      language: sourceLanguage,
+    );
+    if (page == null) {
       final stale = await CacheService.getStale<List<TourPlace>>(
         cacheKey,
         _placesFromJson,
       );
       return _matchingPlaces(stale ?? const [], type);
+    }
+    final result = _matchingPlaces(page, type);
+    if (result.isNotEmpty) {
+      await CacheService.set(cacheKey, _placesToJson(result));
+    }
+    return result;
+  }
+
+  /// 목록 한 쪽을 받은 그대로 돌려준다. 받지 못하면 null이다.
+  static Future<List<TourPlace>?> _fetchPage(
+    String contentTypeId, {
+    required int pageNo,
+    required int numOfRows,
+    required String arrange,
+    required String language,
+  }) async {
+    try {
+      final res =
+          await _get('/B551011/${_serviceName(language)}/areaBasedList2', {
+        'pageNo': pageNo.toString(),
+        'numOfRows': numOfRows.toString(),
+        'areaCode': '39',
+        'arrange': arrange,
+        'contentTypeId': contentTypeId,
+      });
+      // 하루 요청 한도를 넘기면 200과 함께 오류 코드가 온다
+      if (res.statusCode != 200 || _resultCode(res.data) != '0000') {
+        _logApiError('Tour areaBasedList2', res);
+        return null;
+      }
+      return [
+        for (final item in _items(res.data).whereType<Map>())
+          TourPlace.fromApi(Map<String, dynamic>.from(item)),
+      ];
+    } catch (e) {
+      debugPrint('Tour places error: $e');
+      return null;
     }
   }
 
@@ -203,6 +220,12 @@ class TourService {
     }
   }
 
+  static final _loadingAll = <String, Future<List<TourPlace>>>{};
+
+  /// [type]의 장소를 끝까지 받는다.
+  ///
+  /// 음식점과 카페는 같은 목록에 섞여 온다. 쪽을 넘길지는 거르기 전 개수로 정하고,
+  /// 함께 요청해도 한 번만 받아 나눠 쓴다.
   static Future<List<TourPlace>> fetchAllPlaces(
     PlaceType type, {
     int numOfRows = 100,
@@ -211,35 +234,64 @@ class TourService {
     String language = 'ko',
   }) async {
     final sourceLanguage = _sourceLanguage(language);
+    final contentTypeId = _contentTypeId(type, sourceLanguage);
     final cacheKey =
-        'tour:all:$sourceLanguage:${type.name}:$numOfRows:$maxPages:$arrange';
+        'tour:all:$sourceLanguage:$contentTypeId:$numOfRows:$maxPages:$arrange';
+    final all = await (_loadingAll[cacheKey] ??= _loadAll(
+      cacheKey,
+      contentTypeId,
+      numOfRows: numOfRows,
+      maxPages: maxPages,
+      arrange: arrange,
+      language: sourceLanguage,
+    ).whenComplete(() {
+      // 지운 값은 자기 자신을 기다리는 Future라 돌려주지 않는다
+      _loadingAll.remove(cacheKey);
+    }));
+    return _matchingPlaces(all, type);
+  }
+
+  static Future<List<TourPlace>> _loadAll(
+    String cacheKey,
+    String contentTypeId, {
+    required int numOfRows,
+    required int maxPages,
+    required String arrange,
+    required String language,
+  }) async {
     final cached = await CacheService.get<List<TourPlace>>(
       cacheKey,
       CacheService.month,
       _placesFromJson,
     );
-    if (cached != null) return _matchingPlaces(cached, type);
-    final all = <TourPlace>[];
-    final seen = <String>{};
-    for (var page = 1; page <= maxPages; page++) {
-      final places = await fetchPlaces(
-        type,
-        pageNo: page,
+    if (cached != null) return cached;
+    final all = <String, TourPlace>{};
+    for (var pageNo = 1; pageNo <= maxPages; pageNo++) {
+      final page = await _fetchPage(
+        contentTypeId,
+        pageNo: pageNo,
         numOfRows: numOfRows,
         arrange: arrange,
-        language: sourceLanguage,
+        language: language,
       );
-      if (places.isEmpty) break;
-      for (final place in places) {
-        if (place.contentId.isEmpty || !seen.add(place.contentId)) continue;
-        all.add(place);
+      if (page == null) {
+        // 받다 만 목록을 한 달 동안 전체 목록처럼 쓰지 않는다
+        final stale = await CacheService.getStale<List<TourPlace>>(
+          cacheKey,
+          _placesFromJson,
+        );
+        return stale ?? all.values.toList();
       }
-      if (places.length < numOfRows) break;
+      for (final place in page) {
+        if (place.contentId.isNotEmpty) all[place.contentId] ??= place;
+      }
+      if (page.length < numOfRows) break;
     }
-    if (all.isNotEmpty) {
-      await CacheService.set(cacheKey, _placesToJson(all));
+    final result = all.values.toList();
+    if (result.isNotEmpty) {
+      await CacheService.set(cacheKey, _placesToJson(result));
     }
-    return all;
+    return result;
   }
 
   static Future<SpotInfoEN?> fetchInfoEN(
@@ -441,6 +493,11 @@ String _sourceLanguage(String language) {
     _ => 'ko',
   };
 }
+
+String _contentTypeId(PlaceType type, String language) => switch (type) {
+      PlaceType.tourist => _touristContentTypeId(language),
+      PlaceType.restaurant || PlaceType.cafe => _foodContentTypeId(language),
+    };
 
 String _touristContentTypeId(String language) {
   return _sourceLanguage(language) == 'ko' ? '12' : '76';

@@ -6,8 +6,13 @@ import 'package:intl/intl.dart';
 import '../../app.dart';
 import '../../core/constants/colors.dart';
 import '../../core/constants/spot_data.dart';
+import '../../core/models/forecast.dart';
 import '../../core/models/spot.dart';
+import '../../core/utils/flow_planner.dart';
+import '../../core/utils/jeju_travel.dart';
+import '../../core/utils/route_utils.dart';
 import '../../providers/app_providers.dart';
+import '../../shared/flow_labels.dart';
 import '../../shared/widgets/app_ui.dart';
 import '../../shared/widgets/jejuflow_logo.dart';
 
@@ -49,7 +54,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
         (weather.isFallback ||
             DateTime.now().difference(weather.updatedAt) >
                 const Duration(minutes: 10))) {
-      ref.invalidate(weatherProvider);
+      ref.invalidate(zoneForecastProvider);
     }
     setState(() {});
   }
@@ -59,12 +64,11 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     final weatherAsync =
         _loadLiveData ? ref.watch(currentWeatherProvider) : null;
     final region = ref.watch(regionProvider);
-    final spots = _loadLiveData
-        ? ref.watch(filteredSpotsProvider)
-        : kSpots.where((spot) => spot.region == region).toList();
-    final apiSpots = _loadLiveData
-        ? ref.watch(apiRecommendedSpotsProvider).valueOrNull ?? []
-        : const <Spot>[];
+    final origin = ref.watch(travelOriginProvider);
+    final savedIds = {
+      for (final route in ref.watch(savedRoutesProvider).valueOrNull ?? const [])
+        route.spotId,
+    };
     final routeDraft = ref.watch(routeDraftProvider);
     final skippedIds = ref.watch(skippedSpotIdsProvider);
     final lang = ref.watch(appLanguageProvider);
@@ -74,17 +78,23 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     final weatherFailed = loadedWeather?.isFallback ?? false;
     final weather = weatherFailed ? null : loadedWeather;
     final isIndoorFlow = weather?.isBad ?? false;
-    final recommended = apiSpots.isNotEmpty
-        ? apiSpots.where((s) => isIndoorFlow ? s.isIndoor : s.isOutdoor)
-        : spots.where((s) => isIndoorFlow ? s.isIndoor : s.isOutdoor);
+    // 전체 장소를 받는 동안에는 내장 장소를 같은 기준으로 보여 준다
+    final recommended =
+        (_loadLiveData ? ref.watch(recommendedSpotsProvider) : null)
+                ?.valueOrNull ??
+            rankSpots(
+              kSpots,
+              origin: origin.point,
+              now: now,
+              seed: ref.watch(appOpenSeedProvider),
+            );
+    final clearZone = isIndoorFlow
+        ? _clearZone(ref.watch(islandForecastProvider).valueOrNull, now)
+        : null;
     final draftIds = routeDraft.map((spot) => spot.id).toSet();
+    final hidden = {...draftIds, ...skippedIds, ...savedIds};
     final cards = recommended
-        .where((spot) => !draftIds.contains(spot.id))
-        .where((spot) => !skippedIds.contains(spot.id))
-        .fold<List<Spot>>([], (list, spot) {
-          if (!list.any((existing) => existing.id == spot.id)) list.add(spot);
-          return list;
-        })
+        .where((ranked) => !hidden.contains(ranked.spot.id))
         .take(20)
         .toList();
     final top = cards.isEmpty ? null : cards.first;
@@ -119,8 +129,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
                 ref.read(appOpenSeedProvider.notifier).state =
                     DateTime.now().microsecondsSinceEpoch;
                 ref.read(skippedSpotIdsProvider.notifier).state = {};
-                ref.invalidate(weatherProvider);
-                ref.invalidate(apiRecommendedSpotsProvider);
+                ref.invalidate(zoneForecastProvider);
               },
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(24, 8, 24, 132),
@@ -143,9 +152,11 @@ class _NowScreenState extends ConsumerState<NowScreen> {
                   Text(
                     weather == null
                         ? _weatherPendingCopy(lang, failed: weatherFailed)
-                        : isIndoorFlow
-                            ? _weatherIndoorCopy(lang)
-                            : _weatherOutdoorCopy(lang),
+                        : clearZone != null
+                            ? clearElsewhereLabel(lang, clearZone)
+                            : isIndoorFlow
+                                ? _weatherIndoorCopy(lang)
+                                : _weatherOutdoorCopy(lang),
                     textAlign: TextAlign.center,
                     style: GoogleFonts.inter(
                         fontSize: 14, color: AppColors.text2, height: 1.35),
@@ -196,19 +207,20 @@ class _NowScreenState extends ConsumerState<NowScreen> {
                               for (var i = 2; i >= 0; i--)
                                 if (i < cards.length)
                                   _StackedSpotCard(
-                                    spot: cards[i],
+                                    ranked: cards[i],
+                                    fromHere: origin.isHere,
                                     lang: lang,
                                     depth: i,
                                     drag: i == 0 ? _drag : Offset.zero,
                                     added: routeDraft
-                                        .any((s) => s.id == cards[i].id),
+                                        .any((s) => s.id == cards[i].spot.id),
                                     onDragUpdate: (delta) =>
                                         setState(() => _drag += delta),
                                     onDragEnd: () => _finishDrag(cards, lang),
                                     onOpen: () {
                                       ref
                                           .read(selectedSpotProvider.notifier)
-                                          .state = cards[i];
+                                          .state = cards[i].spot;
                                       ref
                                           .read(tabIndexProvider.notifier)
                                           .state = 1;
@@ -246,9 +258,24 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     );
   }
 
-  Future<void> _finishDrag(List<Spot> cards, AppLanguage lang) async {
+  /// 지금 있는 곳 말고, 한 시간쯤 뒤에 날씨가 괜찮은 지역 중 가장 가까운 곳.
+  WeatherZone? _clearZone(
+      Map<WeatherZone, ZoneForecast>? forecasts, DateTime now) {
+    final here = ref.read(currentZoneProvider);
+    final arrival = now.add(const Duration(hours: 1));
+    final clear = [
+      for (final zone in WeatherZone.values)
+        if (zone != here &&
+            forecasts?[zone]?.at(arrival)?.condition.isBad == false)
+          zone,
+    ]..sort((a, b) => roadKm(here.point, a.point)
+        .compareTo(roadKm(here.point, b.point)));
+    return clear.firstOrNull;
+  }
+
+  Future<void> _finishDrag(List<RankedSpot> cards, AppLanguage lang) async {
     if (cards.isEmpty) return;
-    final top = cards.first;
+    final top = cards.first.spot;
     if (_drag.dy < -80) {
       setState(() => _drag = Offset.zero);
       final result = await showDialog<({bool added, DateTime? scheduledAt})>(
@@ -266,6 +293,14 @@ class _NowScreenState extends ConsumerState<NowScreen> {
           schedule[top.id] = result.scheduledAt!;
           ref.read(routeDraftScheduleProvider.notifier).state = schedule;
         }
+        final visitAt = result.scheduledAt ?? DateTime.now();
+        await ref
+            .read(savedRoutesProvider.notifier)
+            .add(buildSavedRoute(top, null, scheduledAt: visitAt));
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(savedToTripsLabel(lang, visitAt))),
+        );
         _settleCurrent();
       }
       return;
@@ -419,7 +454,8 @@ String _outdoorLabel(AppLanguage lang) => switch (lang) {
 
 class _StackedSpotCard extends StatelessWidget {
   const _StackedSpotCard({
-    required this.spot,
+    required this.ranked,
+    required this.fromHere,
     required this.lang,
     required this.depth,
     required this.drag,
@@ -429,7 +465,10 @@ class _StackedSpotCard extends StatelessWidget {
     required this.onOpen,
   });
 
-  final Spot spot;
+  final RankedSpot ranked;
+
+  /// 이동 시간을 지금 있는 곳에서 쟀는지. 아니면 버스터미널에서 잰 것이다.
+  final bool fromHere;
   final AppLanguage lang;
   final int depth;
   final Offset drag;
@@ -440,6 +479,8 @@ class _StackedSpotCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final spot = ranked.spot;
+    final weather = ranked.weather;
     final isTop = depth == 0;
     final offsetY = depth * 14.0;
     final scale = 1 - depth * 0.04;
@@ -522,12 +563,21 @@ class _StackedSpotCard extends StatelessWidget {
                     runSpacing: 8,
                     children: [
                       AppChip(
-                          label: _spotCategoryLabel(lang, spot.category),
-                          tone: AppChipTone.primary),
-                      AppChip(
-                          label: _spotTransitLabel(lang, spot),
+                          label: travelFromLabel(lang, ranked.travel,
+                              isHere: fromHere),
                           tone: AppChipTone.outline,
-                          icon: Icons.directions_bus),
+                          icon: travelIcon(ranked.travel)),
+                      weather == null
+                          ? AppChip(
+                              label: _spotCategoryLabel(lang, spot.category),
+                              tone: AppChipTone.primary)
+                          : AppChip(
+                              label:
+                                  arrivalWeatherLabel(lang, weather.condition),
+                              tone: weather.condition.isBad
+                                  ? AppChipTone.secondary
+                                  : AppChipTone.primary,
+                              icon: weatherIcon(weather.condition)),
                       AppChip(
                           label: _spotTypeLabel(lang, spot),
                           tone: AppChipTone.tertiary),
@@ -557,24 +607,6 @@ String _spotCategoryLabel(AppLanguage lang, SpotCategory category) {
     (AppLanguage.en, SpotCategory.outdoor) => 'Outdoor',
     (AppLanguage.en, SpotCategory.indoor) => 'Indoor',
     (AppLanguage.en, SpotCategory.both) => 'Indoor/Outdoor',
-  };
-}
-
-String _spotTransitLabel(AppLanguage lang, Spot spot) {
-  final route = spot.busRoutes.isEmpty ? '' : spot.busRoutes.first;
-  if (route.isEmpty || route.toLowerCase() == 'kakaomap') {
-    return switch (lang) {
-      AppLanguage.ko => '지도 확인',
-      AppLanguage.en => 'Check map',
-      AppLanguage.ja => '地図を確認',
-      AppLanguage.zh => '查看地图',
-    };
-  }
-  return switch (lang) {
-    AppLanguage.ko => '버스 $route',
-    AppLanguage.en => 'Bus $route',
-    AppLanguage.ja => 'バス $route',
-    AppLanguage.zh => '$route 路公交',
   };
 }
 
@@ -698,12 +730,14 @@ class _AddSpotDialogState extends State<_AddSpotDialog> {
   }
 
   DateTime? get _scheduledAt {
-    if (_selectedDate == null) return null;
     final t = _selectedTime;
+    // 시각만 골랐으면 오늘로 본다
+    final date = _selectedDate ?? (t == null ? null : DateTime.now());
+    if (date == null) return null;
     return DateTime(
-      _selectedDate!.year,
-      _selectedDate!.month,
-      _selectedDate!.day,
+      date.year,
+      date.month,
+      date.day,
       t?.hour ?? 0,
       t?.minute ?? 0,
     );

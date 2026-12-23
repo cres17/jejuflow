@@ -10,9 +10,11 @@ import '../../core/constants/spot_data.dart';
 import '../../core/models/place.dart';
 import '../../core/models/spot.dart';
 import '../../core/utils/jeju_map_projection.dart';
+import '../../core/utils/jeju_travel.dart';
 import '../../core/utils/route_utils.dart';
 import '../../providers/app_providers.dart';
 import '../../core/services/tour_service.dart';
+import '../../shared/flow_labels.dart';
 import '../../shared/widgets/app_ui.dart';
 import '../../shared/widgets/place_card.dart';
 import '../../shared/widgets/route_steps_widget.dart';
@@ -31,24 +33,6 @@ IconData _categoryIcon(Spot spot) {
   if (spot.category == SpotCategory.indoor) return Icons.museum_rounded;
   if (spot.category == SpotCategory.both) return Icons.attractions_rounded;
   return Icons.terrain_rounded;
-}
-
-String _spotTransitLabel(AppLanguage lang, Spot spot) {
-  final route = spot.busRoutes.isEmpty ? '' : spot.busRoutes.first;
-  if (route.isEmpty || route.toLowerCase() == 'kakaomap') {
-    return switch (lang) {
-      AppLanguage.ko => '지도 확인',
-      AppLanguage.en => 'Check map',
-      AppLanguage.ja => '地図を確認',
-      AppLanguage.zh => '查看地图',
-    };
-  }
-  return switch (lang) {
-    AppLanguage.ko => '버스 $route',
-    AppLanguage.en => 'Bus $route',
-    AppLanguage.ja => 'バス $route',
-    AppLanguage.zh => '$route 路公交',
-  };
 }
 
 String _spotTypeLabel(AppLanguage lang, Spot spot) {
@@ -183,6 +167,11 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
             ? ref.watch(filteredSpotsProvider)
             : const <Spot>[]);
     final lang = ref.watch(appLanguageProvider);
+    final origin = ref.watch(travelOriginProvider);
+    final travels = {
+      for (final spot in spots)
+        spot: estimateTravel(origin.point, (lat: spot.lat, lng: spot.lng)),
+    };
     final list = spots.where((spot) {
       final query = f.query.trim().toLowerCase();
       if (query.isNotEmpty) {
@@ -209,8 +198,7 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
           !_matchesTourismStyle(spot, f.tourismStyle)) {
         return false;
       }
-      if (f.kind == 'under30' &&
-          (spot.busWaitMinutes + spot.walkMinutes) > 30) {
+      if (f.kind == 'under30' && travels[spot]!.minutes > 30) {
         return false;
       }
       if (f.kind == 'food' &&
@@ -221,12 +209,6 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
       if (f.kind == 'cafe' &&
           f.cafeStyle != 'all' &&
           !_matchesCafeStyle(spot, f.cafeStyle)) {
-        return false;
-      }
-      if (f.kind == 'oreum' && f.oreum == 'easy' && spot.walkMinutes > 20) {
-        return false;
-      }
-      if (f.kind == 'oreum' && f.oreum == 'moderate' && spot.walkMinutes > 40) {
         return false;
       }
       if (f.kind == 'oreum' &&
@@ -245,14 +227,9 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
           !_matchesOreumStyle(spot, 'view')) {
         return false;
       }
-      // '접근 쉬운': 버스 정류장 도보 10분 이내
-      if (f.kind == 'oreum' &&
-          f.oreum == 'accessible' &&
-          spot.walkMinutes > 10) {
-        return false;
-      }
       return true;
-    }).toList();
+    }).toList()
+      ..sort((a, b) => travels[a]!.minutes.compareTo(travels[b]!.minutes));
     final savedRouteSpotIds = ref.watch(savedRoutesProvider).maybeWhen(
           data: (routes) => routes.map((route) => route.spotId).toSet(),
           orElse: () => <String>{},
@@ -358,6 +335,9 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
                         return _ExploreSpotRow(
                             spot: spot,
                             lang: lang,
+                            travelLabel: travelFromLabel(
+                                lang, travels[spot]!,
+                                isHere: origin.isHere),
                             added: added,
                             onHover: () {},
                             onLeave: () {},
@@ -383,7 +363,7 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    _savedToTripsLabel(lang, DateTime.now()),
+                                    savedToTripsLabel(lang, DateTime.now()),
                                     style: GoogleFonts.inter(
                                         fontWeight: FontWeight.w800),
                                   ),
@@ -707,18 +687,6 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
                           Icons.eco_rounded
                         ),
                         (
-                          'easy',
-                          _moveFilterText(
-                              ref.watch(appLanguageProvider), 'oreumEasy'),
-                          Icons.directions_walk_rounded
-                        ),
-                        (
-                          'moderate',
-                          _moveFilterText(
-                              ref.watch(appLanguageProvider), 'oreumModerate'),
-                          Icons.hiking_rounded
-                        ),
-                        (
                           'sunrise',
                           _moveFilterText(
                               ref.watch(appLanguageProvider), 'sunrise'),
@@ -735,12 +703,6 @@ class _BrowseViewState extends ConsumerState<_BrowseView>
                           _moveFilterText(
                               ref.watch(appLanguageProvider), 'oreumView'),
                           Icons.landscape_rounded
-                        ),
-                        (
-                          'accessible',
-                          _moveFilterText(ref.watch(appLanguageProvider),
-                              'oreumAccessible'),
-                          Icons.accessible_rounded
                         ),
                       ])
                         _FilterChoice(
@@ -1030,17 +992,6 @@ String _placesLabel(AppLanguage lang) => switch (lang) {
       AppLanguage.zh => '地点',
     };
 
-String _savedToTripsLabel(AppLanguage lang, DateTime date) {
-  final m = date.month;
-  final d = date.day;
-  return switch (lang) {
-    AppLanguage.ko => '$m월 $d일 일정에 추가했어요 ✓',
-    AppLanguage.en => 'Added to $m/$d route ✓',
-    AppLanguage.ja => '$m/$dの旅程に追加しました ✓',
-    AppLanguage.zh => '已添加到$m月$d日行程 ✓',
-  };
-}
-
 bool _matchesTourismStyle(Spot spot, String style) {
   final text = _spotSearchText(spot);
   final tags = spot.tags.map((t) => t.toLowerCase()).toSet();
@@ -1233,11 +1184,7 @@ String _moveFilterText(AppLanguage lang, String key) {
       'cave': '洞窟',
       'oreumDetails': '山丘筛选',
       'allOreum': '全部山丘',
-      'oreumEasy': '轻松步道（20分钟内）',
-      'oreumModerate': '中等难度（40分钟内）',
       'oreumView': '海景与视野',
-      'oreumAccessible': '交通方便',
-      'easy': '轻松路线',
       'sunrise': '日出景点',
       'crater': '火山口',
       'applyFilters': '应用筛选',
@@ -1285,11 +1232,7 @@ String _moveFilterText(AppLanguage lang, String key) {
     'both': '둘 다',
     'oreumDetails': '오름 필터',
     'allOreum': '전체 오름',
-    'oreumEasy': '가벼운 산책 (20분↓)',
-    'oreumModerate': '보통 난이도 (40분↓)',
     'oreumView': '전망 좋은 오름',
-    'oreumAccessible': '접근 편한 오름',
-    'easy': '가벼운 산책',
     'sunrise': '일출 명소',
     'crater': '분화구',
     'applyFilters': '필터 적용',
@@ -1335,11 +1278,7 @@ String _moveFilterText(AppLanguage lang, String key) {
     'both': 'Both',
     'oreumDetails': 'Oreum filter',
     'allOreum': 'All oreum',
-    'oreumEasy': 'Easy (under 20min)',
-    'oreumModerate': 'Moderate (under 40min)',
     'oreumView': 'Scenic view',
-    'oreumAccessible': 'Easy access',
-    'easy': 'Easy walk',
     'sunrise': 'Sunrise spot',
     'crater': 'Crater',
     'applyFilters': 'Apply filters',
@@ -1385,11 +1324,7 @@ String _moveFilterText(AppLanguage lang, String key) {
     'both': '両方',
     'oreumDetails': 'オルムフィルター',
     'allOreum': 'すべてのオルム',
-    'oreumEasy': '楽な散歩 (20分以内)',
-    'oreumModerate': '普通 (40分以内)',
     'oreumView': '展望の良いオルム',
-    'oreumAccessible': 'アクセス便利',
-    'easy': '歩きやすい',
     'sunrise': '日の出スポット',
     'crater': '火口',
     'applyFilters': '適用',
@@ -1433,13 +1368,9 @@ String _moveFilterText(AppLanguage lang, String key) {
     'vegetarian': '素食/纯素',
     'traditional': '传统茶/韩屋',
     'unique': '独特/主题',
-    'oreumEasy': '轻松散步 (20分钟内)',
-    'oreumModerate': '普通难度 (40分钟内)',
     'oreumView': '景色好的岳',
-    'oreumAccessible': '交通便利',
     'oreumDetails': '寄生火山筛选',
     'allOreum': '全部寄生火山',
-    'easy': '轻松步行',
     'sunrise': '日出景点',
     'crater': '火山口',
     'applyFilters': '应用筛选',
@@ -1485,11 +1416,7 @@ String _moveFilterText(AppLanguage lang, String key) {
     'cave': '洞窟',
     'oreumDetails': '山丘筛选',
     'allOreum': '全部山丘',
-    'oreumEasy': '轻松步道（20分钟内）',
-    'oreumModerate': '中等难度（40分钟内）',
     'oreumView': '海景与视野',
-    'oreumAccessible': '交通方便',
-    'easy': '轻松路线',
     'sunrise': '日出景点',
     'crater': '火山口',
     'applyFilters': '应用筛选',
@@ -1845,6 +1772,7 @@ class _ExploreSpotRow extends StatelessWidget {
   const _ExploreSpotRow({
     required this.spot,
     required this.lang,
+    required this.travelLabel,
     required this.added,
     required this.onHover,
     required this.onLeave,
@@ -1854,6 +1782,7 @@ class _ExploreSpotRow extends StatelessWidget {
 
   final Spot spot;
   final AppLanguage lang;
+  final String travelLabel;
   final bool added;
   final VoidCallback onHover;
   final VoidCallback onLeave;
@@ -1914,12 +1843,15 @@ class _ExploreSpotRow extends StatelessWidget {
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        Text(
-                          _spotTransitLabel(lang, spot),
-                          style: GoogleFonts.jetBrainsMono(
-                              fontSize: 11, color: AppColors.text1),
+                        Expanded(
+                          child: Text(
+                            travelLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.jetBrainsMono(
+                                fontSize: 11, color: AppColors.text1),
+                          ),
                         ),
-                        const Spacer(),
                         GestureDetector(
                           onTap: onAdd,
                           child: const Icon(Icons.add_circle_rounded,
@@ -2482,7 +2414,7 @@ class _RoutePlannerState extends ConsumerState<_RoutePlanner> {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        _savedToTripsLabel(l, DateTime.now()),
+                                        savedToTripsLabel(l, DateTime.now()),
                                         style: GoogleFonts.inter(
                                             fontWeight: FontWeight.w800),
                                       ),
@@ -2891,7 +2823,7 @@ class _SpotDetailScreenState extends ConsumerState<_SpotDetailScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              _savedToTripsLabel(l, scheduledAt),
+                              savedToTripsLabel(l, scheduledAt),
                               style: GoogleFonts.inter(
                                   fontWeight: FontWeight.w800),
                             ),
