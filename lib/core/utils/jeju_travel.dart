@@ -24,8 +24,40 @@ const _winding = 1.14;
 double roadKm(GeoPoint from, GeoPoint to) {
   final a = _fromSummit(from);
   final b = _fromSummit(to);
+  final detour = _detour(a, b);
+  if (detour == null) {
+    return _length((x: a.x - b.x, y: a.y - b.y)) * _winding;
+  }
+  final (:radius, start: _, :sweep) = detour;
+  // 산에 닿는 곳까지 곧게 가고, 산 둘레를 돌아, 다시 곧게 간다
+  double tangent(double distance) =>
+      math.sqrt(math.max(0, distance * distance - radius * radius));
+  return _winding *
+      (tangent(_length(a)) + tangent(_length(b)) + radius * sweep.abs());
+}
+
+/// [roadKm]이 재는 길을 지도에 그릴 점들.
+List<GeoPoint> roadPath(GeoPoint from, GeoPoint to) {
+  final detour = _detour(_fromSummit(from), _fromSummit(to));
+  if (detour == null) return [from, to];
+  final (:radius, :start, :sweep) = detour;
+  final steps = math.max(1, (sweep.abs() / 0.12).ceil());
+  return [
+    from,
+    for (var i = 0; i <= steps; i++)
+      _toPoint(
+        radius * math.cos(start + sweep * i / steps),
+        radius * math.sin(start + sweep * i / steps),
+      ),
+    to,
+  ];
+}
+
+/// 곧게 가면 산을 지나게 될 때 돌아가는 원호. 지나지 않으면 null이다.
+({double radius, double start, double sweep})? _detour(
+    ({double x, double y}) a, ({double x, double y}) b) {
   final straight = _length((x: a.x - b.x, y: a.y - b.y));
-  if (straight == 0) return 0;
+  if (straight == 0) return null;
   final fromA = _length(a);
   final fromB = _length(b);
   // 산 안쪽에 있는 곳은 그 높이에서부터 돌아 내려온다
@@ -36,24 +68,32 @@ double roadKm(GeoPoint from, GeoPoint to) {
     y: a.y + (b.y - a.y) * along,
   ));
   if (radius == 0 || along <= 0 || along >= 1 || nearest >= radius) {
-    return straight * _winding;
+    return null;
   }
-  // 산에 닿는 곳까지 곧게 가고, 산 둘레를 돌아, 다시 곧게 간다
   final angle = math.acos(
     ((a.x * b.x + a.y * b.y) / (fromA * fromB)).clamp(-1.0, 1.0),
   );
-  final around = angle - math.acos(radius / fromA) - math.acos(radius / fromB);
-  return _winding *
-      (math.sqrt(fromA * fromA - radius * radius) +
-          math.sqrt(fromB * fromB - radius * radius) +
-          radius * math.max(0, around));
+  final leave = math.acos(radius / fromA);
+  final around = math.max(0.0, angle - leave - math.acos(radius / fromB));
+  final turn = a.x * b.y - a.y * b.x < 0 ? -1.0 : 1.0;
+  return (
+    radius: radius,
+    start: math.atan2(a.y, a.x) + turn * leave,
+    sweep: turn * around,
+  );
 }
 
+final _kmPerLng = 111.32 * math.cos(_hallasan.lat * math.pi / 180);
+const _kmPerLat = 110.9;
+
+GeoPoint _toPoint(double x, double y) => (
+      lat: _hallasan.lat + y / _kmPerLat,
+      lng: _hallasan.lng + x / _kmPerLng,
+    );
+
 ({double x, double y}) _fromSummit(GeoPoint point) => (
-      x: (point.lng - _hallasan.lng) *
-          111.32 *
-          math.cos(_hallasan.lat * math.pi / 180),
-      y: (point.lat - _hallasan.lat) * 110.9,
+      x: (point.lng - _hallasan.lng) * _kmPerLng,
+      y: (point.lat - _hallasan.lat) * _kmPerLat,
     );
 
 double _length(({double x, double y}) v) => math.sqrt(v.x * v.x + v.y * v.y);

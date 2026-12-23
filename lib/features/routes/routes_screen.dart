@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,12 +9,12 @@ import '../../core/constants/spot_data.dart';
 import '../../core/models/saved_route.dart';
 import '../../core/models/spot.dart';
 import '../../core/models/weather.dart' show WeatherCondition;
-import '../../core/utils/jeju_map_projection.dart';
 import '../../core/utils/flow_planner.dart';
 import '../../core/utils/route_utils.dart';
 import '../../providers/app_providers.dart';
 import '../../shared/flow_labels.dart';
 import '../../shared/widgets/app_ui.dart';
+import 'clear_path_map.dart';
 
 // ─── Design tokens (mirrors jf-tokens.jsx EG palette) ────────────────────────
 class _C {
@@ -42,6 +41,9 @@ class RoutesScreen extends ConsumerStatefulWidget {
 class _RoutesScreenState extends ConsumerState<RoutesScreen> {
   String? _selectedDateKey;
   bool _editMode = false;
+
+  /// 지도의 귤이 머물거나 가고 있는 장소의 순번
+  int? _currentStop;
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +80,6 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
                 ? (grouped[_selectedDateKey] ?? [])
                 : <SavedRoute>[];
             final flow = ref.watch(dayFlowProvider(_selectedDateKey ?? ''));
-            final plan = flow.plan;
             final totalSpots = selectedRoutes.length;
 
             return Column(
@@ -93,15 +94,6 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
                   onToggleEdit: () => setState(() => _editMode = !_editMode),
                 ),
 
-                // ── Jeju map ─────────────────────────────────────────────
-                if (selectedRoutes.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  // 지도의 번호가 아래 목록과 같도록 방문 순서로 넘긴다
-                  _JejuMapSection(
-                      routes: [for (final item in plan) item.route],
-                      lang: lang),
-                ],
-
                 // ── Date tabs ─────────────────────────────────────────────
                 if (dateKeys.isNotEmpty) ...[
                   const SizedBox(height: 14),
@@ -111,6 +103,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
                     onSelect: (k) => setState(() {
                       _selectedDateKey = k;
                       _editMode = false;
+                      _currentStop = null;
                     }),
                   ),
                 ],
@@ -155,6 +148,15 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 0, 24, 120),
       children: [
+        ClearPathMap(
+          key: ValueKey(_selectedDateKey),
+          plan: plan,
+          forecasts: flow.forecasts,
+          lang: lang,
+          nameOf: (item) => _displayRouteName(item.route, lang),
+          onStopChanged: (stop) => setState(() => _currentStop = stop),
+        ),
+        const SizedBox(height: 14),
         if (suggestion != null)
           _SuggestionCard(
             lang: lang,
@@ -167,6 +169,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
             next: i + 1 < plan.length ? plan[i + 1] : null,
             weather: weatherDuring(plan[i], flow.forecasts)?.condition,
             index: i,
+            isCurrent: i == _currentStop,
             total: plan.length,
             lang: lang,
             editMode: false,
@@ -411,183 +414,6 @@ class _Header extends StatelessWidget {
   }
 }
 
-// ── Jeju Map ──────────────────────────────────────────────────────────────────
-
-class _JejuMapSection extends StatelessWidget {
-  const _JejuMapSection({required this.routes, required this.lang});
-  final List<SavedRoute> routes;
-  final AppLanguage lang;
-
-  Offset _project(double lat, double lng, Size size) {
-    return projectJejuLatLng(lat, lng, size);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final spots = routes.where((r) => r.lat != null && r.lng != null).toList();
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Container(
-        height: 160,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: _C.outlineV),
-          boxShadow: [
-            BoxShadow(
-              color: _C.ink.withValues(alpha: 0.06),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: LayoutBuilder(builder: (ctx, constraints) {
-          final size = Size(constraints.maxWidth, constraints.maxHeight);
-          final pinPositions = _spreadPinPositions(spots, size);
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Image.asset('assets/jeju.png', fit: BoxFit.fill),
-              // route line
-              if (spots.length > 1)
-                CustomPaint(
-                  painter: _RoutePainter(spots, size, _project),
-                ),
-              // pins
-              for (var i = 0; i < spots.length; i++)
-                _MapPin(
-                  route: spots[i],
-                  index: i,
-                  position: pinPositions[i],
-                ),
-              // MAP label pill
-              Positioned(
-                top: 12,
-                left: 14,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: _C.surface.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: _C.outlineV),
-                  ),
-                  child: Text(
-                    _mapLabel(lang).toUpperCase(),
-                    style: GoogleFonts.jetBrainsMono(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: _C.ink,
-                      letterSpacing: 0.04 * 10,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        }),
-      ),
-    );
-  }
-}
-
-List<Offset> _spreadPinPositions(List<SavedRoute> routes, Size size) {
-  final positions = routes
-      .map((route) => projectJejuLatLng(route.lat!, route.lng!, size))
-      .toList();
-  final adjusted = <Offset>[];
-  const minDistance = 18.0;
-
-  for (var i = 0; i < positions.length; i++) {
-    var position = positions[i];
-    var collisionCount = 0;
-    for (final previous in adjusted) {
-      if ((position - previous).distance < minDistance) collisionCount++;
-    }
-    if (collisionCount > 0) {
-      final angle = (collisionCount * 70 + i * 31) * math.pi / 180;
-      final radius = 12.0 + collisionCount * 4.0;
-      position = Offset(
-        (position.dx + math.cos(angle) * radius).clamp(12.0, size.width - 12.0),
-        (position.dy + math.sin(angle) * radius)
-            .clamp(12.0, size.height - 12.0),
-      );
-    }
-    adjusted.add(position);
-  }
-
-  return adjusted;
-}
-
-class _RoutePainter extends CustomPainter {
-  const _RoutePainter(this.routes, this.size, this.project);
-  final List<SavedRoute> routes;
-  final Size size;
-  final Offset Function(double, double, Size) project;
-
-  @override
-  void paint(Canvas canvas, Size sz) {
-    if (routes.length < 2) return;
-    final pts = routes.map((r) => project(r.lat!, r.lng!, sz)).toList();
-    final paint = Paint()
-      ..color = _C.primary.withValues(alpha: 0.7)
-      ..strokeWidth = 2
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-    for (final p in pts.skip(1)) {
-      path.lineTo(p.dx, p.dy);
-    }
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _RoutePainter old) => old.routes != routes;
-}
-
-class _MapPin extends StatelessWidget {
-  const _MapPin({
-    required this.route,
-    required this.index,
-    required this.position,
-  });
-  final SavedRoute route;
-  final int index;
-  final Offset position;
-
-  @override
-  Widget build(BuildContext context) {
-    final isFirst = index == 0;
-    return Positioned(
-      left: position.dx - 10,
-      top: position.dy - 10,
-      child: Container(
-        width: 20,
-        height: 20,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: isFirst ? _C.tertiary : _C.primary,
-          border: Border.all(color: Colors.white, width: 2),
-          boxShadow: [
-            BoxShadow(
-                color: Colors.black.withValues(alpha: 0.18),
-                blurRadius: 4,
-                offset: const Offset(0, 2))
-          ],
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          '${index + 1}',
-          style: GoogleFonts.jetBrainsMono(
-              fontSize: 8, fontWeight: FontWeight.w900, color: Colors.white),
-        ),
-      ),
-    );
-  }
-}
-
 // ── Date Tab Bar ──────────────────────────────────────────────────────────────
 
 class _DateTabBar extends StatelessWidget {
@@ -651,6 +477,7 @@ class _TimelineRow extends StatelessWidget {
     required this.total,
     required this.lang,
     required this.editMode,
+    this.isCurrent = false,
     required this.onDelete,
     required this.onNavigate,
     required this.onOpen,
@@ -665,6 +492,9 @@ class _TimelineRow extends StatelessWidget {
   final int total;
   final AppLanguage lang;
   final bool editMode;
+
+  /// 지도에서 보고 있는 시각의 장소인지
+  final bool isCurrent;
   final VoidCallback? onDelete;
   final VoidCallback onNavigate;
   final VoidCallback onOpen;
@@ -755,7 +585,8 @@ class _TimelineRow extends StatelessWidget {
                   Container(
                     margin: const EdgeInsets.only(bottom: 14),
                     decoration: BoxDecoration(
-                      color: _C.surfaceLow,
+                      color:
+                          isCurrent ? const Color(0xFFFFECE3) : _C.surfaceLow,
                       borderRadius: BorderRadius.circular(24),
                     ),
                     child: Row(
@@ -1231,13 +1062,6 @@ String _spotsWord(AppLanguage lang, int n) => switch (lang) {
       AppLanguage.en => n == 1 ? 'spot' : 'spots',
       AppLanguage.ja => 'ヶ所',
       AppLanguage.zh => '处',
-    };
-
-String _mapLabel(AppLanguage lang) => switch (lang) {
-      AppLanguage.ko => '지도',
-      AppLanguage.en => 'Map',
-      AppLanguage.ja => '地図',
-      AppLanguage.zh => '地图',
     };
 
 String _dragHint(AppLanguage lang) => switch (lang) {
