@@ -822,7 +822,11 @@ class _TimelineRow extends StatelessWidget {
                                       fontSize: 11, color: _C.ink2),
                                 ),
                                 const SizedBox(height: 8),
-                                Row(
+                                // 좁거나 글씨가 크면 도착 날씨를 다음 줄에 적는다
+                                Wrap(
+                                  spacing: 7,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Text(
                                       DateFormat('HH:mm').format(item.arrival),
@@ -831,8 +835,7 @@ class _TimelineRow extends StatelessWidget {
                                           fontWeight: FontWeight.w700,
                                           color: _C.ink),
                                     ),
-                                    if (weather != null) ...[
-                                      const SizedBox(width: 7),
+                                    if (weather != null)
                                       Icon(weatherIcon(weather),
                                           size: 13,
                                           semanticLabel:
@@ -840,10 +843,8 @@ class _TimelineRow extends StatelessWidget {
                                           color: wet
                                               ? _C.tertiary
                                               : _C.outline),
-                                    ],
-                                    const SizedBox(width: 7),
-                                    Expanded(
-                                      child: Text(
+                                    if (wet || hours.isNotEmpty)
+                                      Text(
                                         wet
                                             ? arrivalWeatherLabel(
                                                 lang, weather!)
@@ -856,7 +857,6 @@ class _TimelineRow extends StatelessWidget {
                                                 ? _C.tertiary
                                                 : _C.outline),
                                       ),
-                                    ),
                                   ],
                                 ),
                               ],

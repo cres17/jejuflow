@@ -142,8 +142,8 @@ void main() {
     final ids = order(container);
     final added = ids.indexWhere((id) => id.startsWith('api-cafe'));
     expect(ids, hasLength(5));
-    // 가까운 애월해안이나 한림공원 바로 다음이다
-    expect(ids[added - 1], anyOf('애월해안', '한림공원'));
+    // 250m 떨어진 애월해안의 바로 앞이나 뒤에 들어간다
+    expect([ids[added - 1], ids[added + 1]], contains('애월해안'));
     expect(find.text('가는 길에 들를 만한 곳'), findsNothing);
   });
 
