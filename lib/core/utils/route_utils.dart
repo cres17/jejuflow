@@ -221,8 +221,26 @@ List<SavedRoute> reorderVisits(
   ];
 }
 
+/// [before]에서 [after]로 고친 것만 [current]에서 되돌린다. 그 뒤에 따로 넣거나 고치거나 뺀
+/// 일정은 그대로 둔다.
+List<SavedRoute> undoEdit(List<SavedRoute> before, List<SavedRoute> after,
+    List<SavedRoute> current) {
+  final was = {for (final route in before) route.id};
+  final became = {for (final route in after) route.id: route};
+  final now = {for (final route in current) route.id: route};
+  return [
+    for (final route in current)
+      if (!was.contains(route.id) && !became.containsKey(route.id)) route,
+    for (final route in before)
+      if (now[route.id] case final latest?)
+        identical(latest, became[route.id]) ? route : latest
+      else if (!became.containsKey(route.id))
+        route,
+  ];
+}
+
 /// [route]를 [after]번째 장소 바로 다음에 넣은 하루. 뒤 일정은 그 시각까지 닿지 못할 때만
-/// 닿는 시각으로 밀린다.
+/// 닿는 시각으로 밀리며, 자정을 넘기지는 않는다.
 List<SavedRoute> insertVisit(
   List<DayPlanItem> plan,
   SavedRoute route,
@@ -241,8 +259,14 @@ List<SavedRoute> insertVisit(
         ? 0
         : chosenTrip(point, next, choices).minutes;
     final earliest = leaving.add(Duration(minutes: travel));
-    final arrival =
-        earliest.isAfter(visit.savedAt) ? earliest : visit.savedAt;
+    final at = visit.savedAt;
+    final endOfDay = DateTime(at.year, at.month, at.day, 23, 59);
+    // 다음 날로 넘기면 이 날의 일정에서 사라진다
+    final arrival = !earliest.isAfter(at)
+        ? at
+        : earliest.isAfter(endOfDay)
+            ? endOfDay
+            : earliest;
     visits[i] = visit.copyWith(savedAt: arrival);
     final stay = i > after + 1
         ? plan[i - 1].stayMinutes

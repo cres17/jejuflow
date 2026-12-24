@@ -232,6 +232,42 @@ void main() {
     });
   });
 
+  testWidgets('다른 탭에 다녀와도 보던 날과 닫은 제안이 그대로다', (tester) async {
+    final next = day.add(const Duration(days: 1));
+    final container = await open(tester, routes: [
+      for (final route in zigzag)
+        route.copyWith(savedAt: route.savedAt.add(const Duration(days: 1))),
+      savedRoute('비자림', day.add(const Duration(hours: 9)),
+          lat: 33.4912, lng: 126.8105),
+    ]);
+    Future<void> show(Widget screen) async {
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: screen,
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('비자림'), findsOneWidget);
+    await tester.tap(find.text(dateLabel(AppLanguage.ko, next)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(dismissReorderLabel(AppLanguage.ko)));
+    await tester.pumpAndSettle();
+    expect(find.text('순서 변경'), findsNothing);
+
+    await show(const SizedBox());
+    await show(const RoutesScreen());
+    expect(find.text('한림공원'), findsOneWidget);
+    expect(find.text('비자림'), findsNothing);
+    expect(find.text('순서 변경'), findsNothing);
+  });
+
   group('고치기', () {
     testWidgets('장소를 넣고 되돌린다', (tester) async {
       final container = await open(tester);

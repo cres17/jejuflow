@@ -240,6 +240,43 @@ void main() {
       expect(next.map((item) => item.lateMinutes), everyElement(0));
     });
 
+    test('늦은 시각에 끼워 넣어도 뒤 일정이 다음 날로 넘어가지 않는다', () {
+      final day = DateTime(2026, 12, 24);
+      DateTime at(int hour) => day.add(Duration(hours: hour));
+      final plan = buildDayPlan([
+        savedRoute('a', at(20), lat: 33.51, lng: 126.53),
+        savedRoute('b', at(23), lat: 33.3977, lng: 126.2497),
+      ], const {});
+      final stop = savedRoute('new', at(22), lat: 33.4580, lng: 126.9425);
+      final next = insertVisit(plan, stop, 0);
+      expect(next.map((route) => route.id), ['a', 'new', 'b']);
+      expect(next.map((route) => route.savedAt.day), everyElement(24));
+      expect(next.last.savedAt, DateTime(2026, 12, 24, 23, 59));
+    });
+
+    test('되돌리기는 고친 것만 되돌리고 그 뒤에 넣은 일정은 남긴다', () {
+      final at = DateTime(2026, 12, 24, 10);
+      final [a, b, c] = [for (final id in 'abc'.split('')) savedRoute(id, at)];
+      List<String> ids(List<SavedRoute> routes) =>
+          [for (final route in routes) route.id];
+
+      // b를 뺀 다음 다른 탭에서 late를 넣었다
+      final late = savedRoute('late', at);
+      expect(ids(undoEdit([a, b, c], [a, c], [late, a, c])),
+          ['late', 'a', 'b', 'c']);
+
+      // new를 넣은 다음 a의 시각을 바꾸고 c를 뺐다
+      final added = savedRoute('new', at);
+      final moved = a.copyWith(savedAt: at.add(const Duration(hours: 2)));
+      final undone = undoEdit([a, b, c], [added, a, b, c], [added, moved, b]);
+      expect(ids(undone), ['a', 'b']);
+      expect(undone.first.savedAt, moved.savedAt);
+
+      // b의 시각을 바꾼 것을 되돌린다
+      final later = b.copyWith(savedAt: at.add(const Duration(hours: 3)));
+      expect(undoEdit([a, b], [a, later], [a, later]).last.savedAt, at);
+    });
+
     test('방문 시각이 같으면 저장된 순서를 지킨다', () {
       final at = DateTime(2026, 12, 24);
       final ids = [for (var i = 0; i < 40; i++) 'spot-$i'];

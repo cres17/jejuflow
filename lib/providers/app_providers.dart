@@ -459,8 +459,11 @@ class SavedRoutesNotifier extends AsyncNotifier<List<SavedRoute>> {
     await _persist(updated);
   }
 
-  /// 일정 전체를 [routes]로 바꾼다. 방금 고친 것을 되돌릴 때 쓴다. 시각이 달라진 일정은
-  /// 알림도 다시 예약한다.
+  /// [before]에서 [after]로 고친 것을 되돌린다. 그 뒤에 넣거나 고친 일정은 남는다.
+  Future<void> undo(List<SavedRoute> before, List<SavedRoute> after) async =>
+      restore(undoEdit(before, after, await future));
+
+  /// 일정 전체를 [routes]로 바꾼다. 시각이 달라진 일정은 알림도 다시 예약한다.
   Future<void> restore(List<SavedRoute> routes) async {
     final current = await future;
     state = AsyncData(routes);
@@ -630,6 +633,24 @@ class InnerBack {
 }
 
 final innerBackProvider = Provider<InnerBack>((ref) => InnerBack());
+
+/// 다른 탭에 다녀와도 이어지는 일정 화면의 상태. 탭을 옮기면 화면은 새로 만들어진다.
+class ItinerarySession {
+  /// 보고 있는 날
+  DateTime? day;
+
+  /// 일정은 없지만 새로 추가한 날짜
+  final addedDays = <DateTime>{};
+
+  /// 닫은 순서 변경 제안
+  final dismissed = <String>{};
+
+  /// 일정마다 정해 둔 색의 순번. 순서를 바꿔도 색은 그대로다.
+  final colors = <String, int>{};
+}
+
+final itinerarySessionProvider =
+    Provider<ItinerarySession>((ref) => ItinerarySession());
 
 /// 하루 일정의 동선과, 그날 날씨까지 보고 내놓는 제안.
 class DayFlow {
