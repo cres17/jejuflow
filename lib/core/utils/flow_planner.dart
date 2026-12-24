@@ -1,23 +1,27 @@
 import 'dart:math' as math;
 
 import '../models/forecast.dart';
+import '../models/place_kind.dart';
 import '../models/spot.dart';
+import 'daylight.dart';
 import 'jeju_travel.dart';
+import 'recommender.dart';
 import 'route_utils.dart';
 import 'transit_network.dart';
 import 'trip_finder.dart';
+import 'visit_fit.dart';
 
 /// 비를 맞는 야외 한 곳은 이동 90분을 더하는 것과 같게 본다.
 const _wetPenalty = 90;
+
+/// 머무는 시간의 절반이 넘게 어두운 야외도 비를 맞는 곳과 같게 본다.
+const _darkPenalty = 90;
 
 /// 문을 닫았거나 곧 닫는 곳에 도착하면 이동 120분을 더하는 것과 같게 본다.
 const _closedPenalty = 120;
 
 /// 저녁 이 시각부터는 들를 곳을 더 권하지 않는다.
 const _lastDetourHour = 20;
-
-/// 문 닫기 이만큼 전에는 도착해야 들를 수 있다고 본다.
-const _lastEntryMinutes = 30;
 
 /// 순서를 바꾸라고 권할 만한 최소 이득
 const _worthMinutes = 10;
@@ -31,6 +35,7 @@ class FlowCost {
     required this.travelMinutes,
     required this.km,
     required this.wetStops,
+    required this.darkStops,
     required this.closedStops,
   });
 
@@ -40,11 +45,17 @@ class FlowCost {
   /// 비나 강풍을 만나는 야외 장소 수
   final int wetStops;
 
+  /// 해가 뜨기 전이나 진 뒤에 보는 야외 장소 수
+  final int darkStops;
+
   /// 문 닫은 때에 도착하는 장소 수
   final int closedStops;
 
   int get _score =>
-      travelMinutes + wetStops * _wetPenalty + closedStops * _closedPenalty;
+      travelMinutes +
+      wetStops * _wetPenalty +
+      darkStops * _darkPenalty +
+      closedStops * _closedPenalty;
 }
 
 /// 지금 순서보다 나은 순서.
@@ -62,6 +73,7 @@ class FlowSuggestion {
 
   int get savedMinutes => current.travelMinutes - better.travelMinutes;
   int get avoidedWetStops => current.wetStops - better.wetStops;
+  int get avoidedDarkStops => current.darkStops - better.darkStops;
   int get avoidedClosedStops => current.closedStops - better.closedStops;
 }
 
@@ -83,6 +95,23 @@ HourForecast? _worstWeather(
   final later = forecast?.at(arrival.add(Duration(minutes: stayMinutes ~/ 2)));
   if (first == null || later == null) return first ?? later;
   return later.condition.isBad && !first.condition.isBad ? later : first;
+}
+
+/// [item]에 머무는 시간의 절반 넘게 어두워 제대로 보지 못하는지.
+bool isDarkDuring(DayPlanItem item) =>
+    item.isOutdoor == true &&
+    _kindOf(item).needsDaylight &&
+    _isDark(item.arrival, item.stayMinutes);
+
+PlaceKind _kindOf(DayPlanItem item) =>
+    item.spot?.kind ??
+    (item.route.isMeal
+        ? PlaceKind.restaurant
+        : PlaceKind.guess(item.route.koreanName ?? item.route.spotName));
+
+bool _isDark(DateTime arrival, int stayMinutes) {
+  final middle = arrival.add(Duration(minutes: stayMinutes ~/ 2));
+  return Daylight.on(middle).isDark(middle);
 }
 
 /// 하루 일정에서 장소의 순서만 바꿔 이동이 짧고 비를 덜 맞는 순서를 찾는다.
@@ -179,19 +208,25 @@ class _Evaluator {
                 chosenTrip(from.point!, to.point!, choices),
             ],
         ],
-        _zones = [for (final item in plan) WeatherZone.of(item.point!)];
+        _zones = [for (final item in plan) WeatherZone.of(item.point!)],
+        _daytimeOnly = [
+          for (final item in plan)
+            item.isOutdoor == true && _kindOf(item).needsDaylight,
+        ];
 
   final List<DayPlanItem> plan;
   final Map<WeatherZone, ZoneForecast> forecasts;
   final List<DateTime> _slots;
   final List<List<Travel>> _travel;
   final List<WeatherZone> _zones;
+  final List<bool> _daytimeOnly;
   final _wet = <(int, int), bool>{};
 
   FlowCost cost(List<int> order) {
     var minutes = 0;
     var km = 0.0;
     var wet = 0;
+    var dark = 0;
     var closed = 0;
     DateTime? departure;
     for (final (position, stop) in order.indexed) {
@@ -204,6 +239,9 @@ class _Evaluator {
         if (earliest.isAfter(arrival)) arrival = earliest;
       }
       if (_isWet(stop, arrival)) wet++;
+      if (_daytimeOnly[stop] && _isDark(arrival, plan[stop].stayMinutes)) {
+        dark++;
+      }
       if (!isOpenAt(plan[stop].spot?.hours, arrival)) closed++;
       departure = arrival.add(Duration(minutes: plan[stop].stayMinutes));
     }
@@ -211,6 +249,7 @@ class _Evaluator {
       travelMinutes: minutes,
       km: km,
       wetStops: wet,
+      darkStops: dark,
       closedStops: closed,
     );
   }
@@ -225,89 +264,6 @@ class _Evaluator {
         )?.condition.isBad ??
         false;
   }
-}
-
-/// [hours]가 '09:00-18:00' 꼴이고 그 밖의 시각에 도착할 때만 false다.
-bool isOpenAt(String? hours, DateTime arrival) {
-  final match =
-      RegExp(r'^(\d{2}):(\d{2})-(\d{2}):(\d{2})$').firstMatch(hours ?? '');
-  if (match == null) return true;
-  int at(int group) => int.parse(match.group(group)!);
-  final minute = arrival.hour * 60 + arrival.minute;
-  return minute >= at(1) * 60 + at(2) &&
-      minute <= at(3) * 60 + at(4) - _lastEntryMinutes;
-}
-
-/// 도착할 때의 날씨와 가는 길을 함께 본 추천 장소.
-class RankedSpot {
-  const RankedSpot({
-    required this.spot,
-    required this.travel,
-    required this.weather,
-  });
-
-  final Spot spot;
-
-  /// 출발하는 곳에서 가는 길. 일정에 끼워 넣을 때는 앞 장소에서 가는 길이다.
-  final Travel travel;
-
-  /// 도착할 때의 날씨. 예보가 없으면 null이다.
-  final HourForecast? weather;
-}
-
-/// [origin]에서 지금 나서면 갈 만한 곳을 고른다.
-///
-/// 이동 시간이 짧은 곳이 앞서지만, 도착할 때 비가 오는 야외는 뒤로 밀린다. 그래서 지금 있는
-/// 곳에 비가 와도 산 너머가 맑으면 그쪽 야외가 올라온다. [seed]로 비슷한 곳의 순서를 섞어
-/// 새로 고칠 때마다 다른 곳이 나온다. 관광지 둘에 음식점이나 카페 하나를 섞는다.
-List<RankedSpot> rankSpots(
-  Iterable<Spot> spots, {
-  required GeoPoint origin,
-  required DateTime now,
-  required int seed,
-  Map<WeatherZone, ZoneForecast> forecasts = const {},
-  int limit = 20,
-}) {
-  final random = math.Random(seed);
-  final trips = tripsFrom(origin);
-  final scored = <(double, Spot)>[];
-  for (final spot in spots) {
-    final point = (lat: spot.lat, lng: spot.lng);
-    final minutes = trips.quickTo(point).minutes;
-    final arrival = now.add(Duration(minutes: minutes));
-    if (!isOpenAt(spot.hours, arrival)) continue;
-    final weather = forecasts[WeatherZone.of(point)]?.at(arrival);
-    final wet = spot.isOutdoor && (weather?.condition.isBad ?? false);
-    scored.add((
-      minutes + (wet ? _wetPenalty : 0) + random.nextDouble() * 25,
-      spot,
-    ));
-  }
-  scored.sort((a, b) => a.$1.compareTo(b.$1));
-  final sights = [
-    for (final (_, spot) in scored)
-      if (!spot.isMeal) spot,
-  ].iterator;
-  final meals = [
-    for (final (_, spot) in scored)
-      if (spot.isMeal) spot,
-  ].iterator;
-  final picked = <Spot>[];
-  while (picked.length < limit) {
-    final mealTurn = picked.length % 3 == 2;
-    if (mealTurn && meals.moveNext()) {
-      picked.add(meals.current);
-    } else if (sights.moveNext()) {
-      picked.add(sights.current);
-    } else if (meals.moveNext()) {
-      picked.add(meals.current);
-    } else {
-      break;
-    }
-  }
-  return [
-    for (final spot in picked) _rankedFrom(trips, spot, now, forecasts),
-  ];
 }
 
 /// 고른 곳만 타고 갈 버스까지 찾는다.
@@ -348,11 +304,17 @@ class DetourSpot {
   /// 야외인데 도착할 때 날씨가 나쁜지
   bool get isWet =>
       ranked.spot.isOutdoor && (ranked.weather?.condition.isBad ?? false);
+
+  /// 야외인데 머무는 동안 어두운지
+  bool get isDark =>
+      ranked.spot.isOutdoor &&
+      ranked.spot.kind.needsDaylight &&
+      _isDark(arrival, estimateVisitMinutes(ranked.spot));
 }
 
 /// 하루 동선에서 거의 벗어나지 않고 들를 수 있는 곳을 돌아가는 시간이 짧은 순서로 고른다.
 ///
-/// 도착할 때 비가 오는 야외와 문 닫은 곳은 뺀다. [anySpot]이면 멀거나 날씨가 나쁜 곳도 모두
+/// 머무는 동안 비가 오거나 어두운 야외와 문 닫은 곳은 뺀다. [anySpot]이면 멀거나 날씨가 나쁜 곳도 모두
 /// 넣는다. 직접 찾는 장소가 목록에서 사라지지 않게 하는 데 쓴다. [only]를 주면 그 순번의
 /// 장소 다음만 본다.
 List<DetourSpot> findDetours(
@@ -394,11 +356,18 @@ List<DetourSpot> findDetours(
       final arrival = slot.item.departure.add(Duration(minutes: there));
       if (arrival.day != slot.item.arrival.day) continue;
       if (!anySpot) {
-        if (arrival.hour >= _lastDetourHour || !isOpenAt(spot.hours, arrival)) {
-          continue;
-        }
-        final weather = forecasts[WeatherZone.of(point)]?.at(arrival);
-        if (spot.isOutdoor && (weather?.condition.isBad ?? false)) continue;
+        if (arrival.hour >= _lastDetourHour) continue;
+        final fit = VisitFit(
+          point: point,
+          kind: spot.kind,
+          isOutdoor: spot.isOutdoor,
+          arrival: arrival,
+          stayMinutes: estimateVisitMinutes(spot),
+          hours: spot.hours,
+          forecasts: forecasts,
+        );
+        if (fit.isClosed || fit.cutShare >= 0.5) continue;
+        if (fit.wetShare > 0 || fit.darkShare >= 0.5) continue;
       }
       best = (extra, slot, spot);
     }

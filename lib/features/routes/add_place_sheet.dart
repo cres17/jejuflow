@@ -9,6 +9,7 @@ import '../../core/constants/colors.dart';
 import '../../core/models/place.dart';
 import '../../core/models/spot.dart';
 import '../../core/utils/flow_planner.dart';
+import '../../core/utils/recommender.dart';
 import '../../core/utils/route_utils.dart';
 import '../../providers/app_providers.dart';
 import '../../shared/flow_labels.dart';
@@ -228,6 +229,7 @@ class _PlaceTile extends StatelessWidget {
           badWeatherLabel(lang, weatherLabelFor(lang, weather!)),
           true
         ),
+      DetourSpot(isDark: true) => (darkThenLabel(lang), true),
       DetourSpot(:final arrival) => (
           arriveAtLabel(lang, DateFormat('HH:mm').format(arrival)),
           false

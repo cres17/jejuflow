@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../../core/constants/colors.dart';
-import '../../core/utils/flow_planner.dart';
+import '../../core/utils/recommender.dart';
 
 /// 겹쳐 놓은 추천 카드. 오른쪽으로 넘기면 일정에 넣고, 왼쪽으로 넘기면 건너뛴다.
 class SwipeCards extends StatefulWidget {

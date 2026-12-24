@@ -129,6 +129,12 @@ String travelTimeLabel(AppLanguage lang) =>
 String wetStopsLabel(AppLanguage lang) =>
     _pick(lang, '비 맞는 곳', 'Rainy outdoor stops', '雨に当たる場所', '会淋雨的地点');
 
+String darkStopsLabel(AppLanguage lang) =>
+    _pick(lang, '해 진 뒤 보는 야외', 'Outdoors after dark', '日没後の屋外', '天黑后的户外');
+
+String darkThenLabel(AppLanguage lang) => _pick(lang, '해가 져서 어두워요',
+    'Dark by then', '日が暮れて暗いです', '那时天已黑');
+
 String closedStopsLabel(AppLanguage lang) => _pick(lang, '문 닫은 때 도착',
     'Closed on arrival', '営業時間外に到着', '到达时已关门');
 
