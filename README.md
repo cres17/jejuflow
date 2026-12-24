@@ -34,7 +34,7 @@
 
 <p align="center">
   <img src="docs/readme/screens/sun.webp" width="49%" alt="해를 끌면 그 시각의 날씨로. 오후 1시는 맑은 10도, 오후 5시는 비 오는 7도">
-  <img src="docs/readme/screens/indoor.webp" width="49%" alt="비가 오면 실내부터 추천. 맑을 때는 용두암, 비가 올 때는 아쿠아플라넷">
+  <img src="docs/readme/screens/indoor.webp" width="49%" alt="맑으면 야외, 비가 오면 실내. 맑을 때는 야외인 용두암, 비가 올 때는 실내인 아쿠아플라넷 제주를 추천한다">
 </p>
 <p align="center">
   <img src="docs/readme/screens/bus.webp" width="49%" alt="몇 번 버스를 어디서 타는지. 한림고등학교에서 102번을 타고 제주버스터미널에서 내린다">
@@ -45,7 +45,7 @@
   <img src="docs/readme/screens/player.webp" width="49%" alt="하루를 미리 따라가 보기. 귤이 지도 위를 따라 움직이고 아래에 시간 막대가 있다">
 </p>
 
-일정과 날씨는 예시이고, 도착 시각과 버스 번호는 앱이 계산한 값입니다. 장소 사진은 한국관광공사 API 키를 넣으면 나옵니다.
+일정과 날씨는 예시이고, 도착 시각과 버스 번호는 앱이 계산한 값입니다. 장소 사진은 Wikimedia Commons의 공개 사진으로 채웠습니다([출처](docs/readme/PHOTOS.md)). 앱에서는 한국관광공사 API 키를 넣으면 관광공사 사진이 나옵니다.
 
 ## 아키텍처
 
