@@ -311,38 +311,37 @@ class _NowScreenState extends ConsumerState<NowScreen> {
   Future<Future<void> Function()?> _askToAdd(RankedSpot ranked) async {
     final spot = ranked.spot;
     final lang = ref.read(appLanguageProvider);
+    // 카드가 넘어가는 사이에 탭을 옮기면 이 화면이 없어진다
+    final routes = ref.read(savedRoutesProvider.notifier);
+    final draft = ref.read(routeDraftProvider.notifier);
+    final schedule = ref.read(routeDraftScheduleProvider.notifier);
     final result = await showDialog<({bool added, DateTime? scheduledAt})>(
       context: context,
       builder: (context) => _AddSpotDialog(spot: spot, lang: lang),
     );
     if (result == null || !result.added) return null;
-    return () => _save(spot, result.scheduledAt, lang);
+    return () async {
+      final visitAt = result.scheduledAt;
+      draft.update((spots) => [
+            ...spots,
+            if (!spots.any((other) => other.id == spot.id)) spot,
+          ]);
+      if (visitAt != null) {
+        schedule.update((times) => {...times, spot.id: visitAt});
+      }
+      final savedAt = visitAt ?? DateTime.now();
+      await routes.add(buildSavedRoute(spot, null, scheduledAt: savedAt));
+      if (mounted) _tellSaved(savedToTripsLabel(lang, savedAt));
+    };
   }
 
-  Future<void> _save(
-      Spot spot, DateTime? scheduledAt, AppLanguage lang) async {
-    final draft = ref.read(routeDraftProvider);
-    if (!draft.any((other) => other.id == spot.id)) {
-      ref.read(routeDraftProvider.notifier).state = [...draft, spot];
-    }
-    if (scheduledAt != null) {
-      ref.read(routeDraftScheduleProvider.notifier).state = {
-        ...ref.read(routeDraftScheduleProvider),
-        spot.id: scheduledAt,
-      };
-    }
-    final visitAt = scheduledAt ?? DateTime.now();
-    await ref
-        .read(savedRoutesProvider.notifier)
-        .add(buildSavedRoute(spot, null, scheduledAt: visitAt));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      behavior: SnackBarBehavior.floating,
-      margin: EdgeInsets.fromLTRB(
-          16, 0, 16, MediaQuery.paddingOf(context).bottom + 90),
-      content: Text(savedToTripsLabel(lang, visitAt)),
-    ));
-  }
+  void _tellSaved(String message) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(
+            16, 0, 16, MediaQuery.paddingOf(context).bottom + 90),
+        content: Text(message),
+      ));
 }
 
 /// 한 시각의 하늘과 안내

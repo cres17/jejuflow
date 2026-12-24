@@ -61,16 +61,8 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
   final _scroll = ScrollController();
   final _time = ValueNotifier<DateTime>(DateTime(0));
 
-  /// 일정마다 정해 둔 색의 순번. 순서를 바꿔도 색은 그대로다.
-  final _colors = <String, int>{};
+  late final ItinerarySession _session;
 
-  /// 일정은 없지만 새로 추가한 날짜
-  final _addedDays = <DateTime>{};
-
-  /// 닫은 순서 변경 제안
-  final _dismissed = <String>{};
-
-  DateTime? _day;
   _Snap _snap = _Snap.middle;
   double? _sheetTop;
   double _slideFrom = 0;
@@ -94,6 +86,9 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
 
   AppLanguage get _lang => ref.read(appLanguageProvider);
   SavedRoutesNotifier get _routes => ref.read(savedRoutesProvider.notifier);
+  Map<String, int> get _colors => _session.colors;
+  DateTime? get _day => _session.day;
+  set _day(DateTime? day) => _session.day = day;
 
   @override
   void initState() {
@@ -108,6 +103,9 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
         if (status == AnimationStatus.completed) _showOnMapNextFrame();
       });
     _innerBack = ref.read(innerBackProvider)..close = _closeInner;
+    _session = ref.read(itinerarySessionProvider);
+    // 비어 있는 날은 보고 있던 하루만 남긴다
+    _session.addedDays.removeWhere((day) => day != _day);
   }
 
   @override
@@ -326,9 +324,10 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
     final routes = _routes;
     final lang = _lang;
     // 마지막 장소를 빼거나 옮겨도 보던 날에 머문다
-    if (day != null) _addedDays.add(day);
+    if (day != null) _session.addedDays.add(day);
     await change();
     if (!mounted) return;
+    final after = ref.read(savedRoutesProvider).valueOrNull ?? const [];
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
@@ -339,7 +338,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
         action: SnackBarAction(
           label: undoLabel(lang),
           onPressed: () {
-            routes.restore(before);
+            routes.undo(before, after);
             if (mounted) setState(() => _day = day);
           },
         ),
@@ -430,7 +429,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
     final picked = await _pickDate(_day!.add(const Duration(days: 1)));
     if (picked == null || !mounted) return;
     final day = DateTime(picked.year, picked.month, picked.day);
-    _addedDays.add(day);
+    _session.addedDays.add(day);
     _selectDay(day);
   }
 
@@ -490,7 +489,9 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
 
   /// 일정이 있는 날과 새로 추가한 날. 아무것도 없으면 오늘이다.
   Map<DateTime, int> _daysOf(List<SavedRoute> routes) {
-    final counts = <DateTime, int>{for (final day in _addedDays) day: 0};
+    final counts = <DateTime, int>{
+      for (final day in _session.addedDays) day: 0,
+    };
     for (final route in routes) {
       final at = route.savedAt;
       final day = DateTime(at.year, at.month, at.day);
@@ -520,7 +521,12 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
     _assignColors(flow.plan);
     final suggestion = _liveSuggestion(flow);
     if (suggestion == null) _comparing = false;
-    if (_leg case final leg? when leg + 1 >= flow.plan.length) _leg = null;
+    // 되돌리거나 다른 탭에서 고쳐 보던 이동이 없어졌으면 하루로 돌아간다
+    if (_leg case final leg?
+        when leg + 1 >= flow.plan.length ||
+            flow.plan[leg + 1].travel == null) {
+      _leg = null;
+    }
     if (flow.plan.isEmpty) _playing = false;
     _layOut(size, safe);
     _showWhenChanged(flow, choices);
@@ -680,7 +686,9 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
 
   /// 닫지 않은 순서 변경 제안
   FlowSuggestion? _liveSuggestion(DayFlow flow) =>
-      _dismissed.contains(_orderKey(flow.plan)) ? null : flow.suggestion;
+      _session.dismissed.contains(_orderKey(flow.plan))
+          ? null
+          : flow.suggestion;
 
   String _orderKey(List<DayPlanItem> plan) =>
       [dayKeyOf(_day!), for (final item in plan) item.route.id].join('|');
@@ -793,7 +801,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen>
               _snapTo(_Snap.guide);
             },
       onDismissReorder: () =>
-          setState(() => _dismissed.add(_orderKey(plan))),
+          setState(() => _session.dismissed.add(_orderKey(plan))),
     );
   }
 

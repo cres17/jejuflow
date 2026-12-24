@@ -89,34 +89,46 @@ class SwipeCardsState extends State<SwipeCards>
     await _settle.forward(from: 0).orCancel.catchError((_) {});
   }
 
-  /// 맨 위 카드를 화면 밖으로 넘긴 다음 [then]을 한다.
-  Future<void> _leave(
-      RankedSpot card, double direction, FutureOr<void> Function() then) async {
+  /// 맨 위 카드를 화면 밖으로 넘긴다.
+  Future<void> _leave(RankedSpot card, double direction) async {
     await _slideTo(direction * MediaQuery.sizeOf(context).width * 1.15);
     if (!mounted) return;
     setState(() {
       _gone = card.spot.id;
       _dx = 0;
     });
-    await then();
   }
 
   Future<void> skip() async {
     final card = _shown.firstOrNull;
     if (card == null || _busy) return;
     _busy = true;
-    await _leave(card, -1, () => widget.onSkip(card));
-    _busy = false;
+    try {
+      await _leave(card, -1);
+      if (mounted) widget.onSkip(card);
+    } finally {
+      _busy = false;
+    }
   }
 
   Future<void> add() async {
     final card = _shown.firstOrNull;
     if (card == null || _busy) return;
     _busy = true;
-    unawaited(_slideTo(0));
-    final save = await widget.onAdd(card);
-    if (save != null && mounted) await _leave(card, 1, save);
-    _busy = false;
+    try {
+      unawaited(_slideTo(0));
+      final save = await widget.onAdd(card);
+      if (save == null) return;
+      // 묻는 사이에 추천이 바뀌어 카드가 사라졌어도 넣기로 한 곳은 저장한다
+      if (mounted) await _leave(card, 1);
+      await save();
+    } catch (_) {
+      // 저장하지 못한 카드는 다시 보여 준다
+      if (mounted) setState(() => _gone = null);
+      rethrow;
+    } finally {
+      _busy = false;
+    }
   }
 
   void _release(DragEndDetails details) {
