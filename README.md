@@ -29,17 +29,23 @@
 ## 화면
 
 <p align="center">
-  <img src="docs/readme/screens/now.webp" width="23%" alt="지금 화면. 낮 1시의 해와 추천 장소 카드">
-  <img src="docs/readme/screens/evening.webp" width="23%" alt="해를 저녁 쪽으로 끌면 하늘빛이 바뀐다">
-  <img src="docs/readme/screens/plan.webp" width="23%" alt="일정 화면. 지도와 시간표의 색이 서로 맞는다">
-  <img src="docs/readme/screens/leg.webp" width="23%" alt="이동 안내. 102번 버스를 어디서 타고 내리는지 보여 준다">
-</p>
-<p align="center">
-  <img src="docs/readme/screens/order.webp" width="23%" alt="순서 변경. 이동 8시간 40분이 4시간 38분으로 줄어든다">
-  <img src="docs/readme/screens/player.webp" width="23%" alt="하루 보기. 귤이 지도 위를 따라 움직인다">
+  <img src="docs/readme/screens/plan.webp" width="100%" alt="하루 일정. 왼쪽 시간표의 번호와 색이 오른쪽 지도의 경로와 맞고, 구간마다 버스 번호가 나온다">
 </p>
 
-첫 화면의 해를 끌면 그 시각의 날씨로 추천이 바뀝니다. 예시 일정과 예시 날씨로 그린 화면이고, 장소 사진은 한국관광공사 API 키를 넣으면 나옵니다.
+<p align="center">
+  <img src="docs/readme/screens/sun.webp" width="49%" alt="해를 끌면 그 시각의 날씨로. 오후 1시는 맑은 10도, 오후 5시는 비 오는 7도">
+  <img src="docs/readme/screens/indoor.webp" width="49%" alt="비가 오면 실내부터 추천. 맑을 때는 용두암, 비가 올 때는 아쿠아플라넷">
+</p>
+<p align="center">
+  <img src="docs/readme/screens/bus.webp" width="49%" alt="몇 번 버스를 어디서 타는지. 한림고등학교에서 102번을 타고 제주버스터미널에서 내린다">
+  <img src="docs/readme/screens/order.webp" width="49%" alt="순서를 바꿔 이동을 4시간 줄임. 8시간 40분이 4시간 38분이 된다">
+</p>
+<p align="center">
+  <img src="docs/readme/screens/late.webp" width="49%" alt="늦거나 비 맞을 곳을 미리 알림. 계획보다 2시간 늦게 도착하는 곳을 빨간 글씨로 표시한다">
+  <img src="docs/readme/screens/player.webp" width="49%" alt="하루를 미리 따라가 보기. 귤이 지도 위를 따라 움직이고 아래에 시간 막대가 있다">
+</p>
+
+일정과 날씨는 예시이고, 도착 시각과 버스 번호는 앱이 계산한 값입니다. 장소 사진은 한국관광공사 API 키를 넣으면 나옵니다.
 
 ## 아키텍처
 
