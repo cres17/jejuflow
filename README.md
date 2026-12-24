@@ -31,17 +31,17 @@
 첫 화면의 해를 끌면 그 시각의 날씨로 추천이 바뀝니다. 카드를 오른쪽으로 넘기면 일정에 담기고, 왼쪽으로 넘기면 건너뜁니다.
 
 <p align="center">
-  <img src="docs/readme/screens/now.webp" width="24%" alt="지금 화면. 낮 1시의 해와 추천 장소 카드">
-  <img src="docs/readme/screens/evening.webp" width="24%" alt="해를 저녁 쪽으로 끌면 하늘빛이 바뀐다">
-  <img src="docs/readme/screens/plan.webp" width="24%" alt="일정 화면. 지도와 시간표의 색이 서로 맞는다">
-  <img src="docs/readme/screens/leg.webp" width="24%" alt="이동 안내. 102번 버스를 어디서 타고 내리는지 보여 준다">
+  <img src="docs/readme/screens/now.webp" width="23%" alt="지금 화면. 낮 1시의 해와 추천 장소 카드">
+  <img src="docs/readme/screens/evening.webp" width="23%" alt="해를 저녁 쪽으로 끌면 하늘빛이 바뀐다">
+  <img src="docs/readme/screens/plan.webp" width="23%" alt="일정 화면. 지도와 시간표의 색이 서로 맞는다">
+  <img src="docs/readme/screens/leg.webp" width="23%" alt="이동 안내. 102번 버스를 어디서 타고 내리는지 보여 준다">
 </p>
 
 일정에서는 순서를 바꾸면 얼마나 줄어드는지 비교하고, 귤을 따라 하루를 미리 돌아볼 수 있습니다.
 
 <p align="center">
-  <img src="docs/readme/screens/order.webp" width="24%" alt="순서 변경. 이동 8시간 40분이 4시간 38분으로 줄어든다">
-  <img src="docs/readme/screens/player.webp" width="24%" alt="하루 보기. 귤이 지도 위를 따라 움직인다">
+  <img src="docs/readme/screens/order.webp" width="23%" alt="순서 변경. 이동 8시간 40분이 4시간 38분으로 줄어든다">
+  <img src="docs/readme/screens/player.webp" width="23%" alt="하루 보기. 귤이 지도 위를 따라 움직인다">
 </p>
 
 예시 일정과 예시 날씨로 그린 화면입니다. 장소 사진은 한국관광공사 API 키를 넣으면 나옵니다.
