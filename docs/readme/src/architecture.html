@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>JejuFlow 아키텍처</title>
+<link rel="stylesheet" href="style.css">
+<style>:root { --main:#d9500b; --point:#37503d; --tint:#ffeee0; }</style>
+<section class="arch">
+  <h2>JejuFlow 아키텍처</h2>
+  <p>서버가 없습니다. 공공 API는 자료만 주고, 길찾기와 순서 계산은 휴대폰에서 합니다.</p>
+  <div class="map" style="height:690px">
+    <div class="zone g" style="left:0px;top:0px;width:1032px;height:132px">외부 API</div>
+    <div class="zone " style="left:0px;top:194px;width:1032px;height:366px">Flutter 앱<small>휴대폰 안에서 모두 계산</small></div>
+    <div class="zone g" style="left:0px;top:592px;width:1032px;height:98px">빌드 전에 만드는 자료</div>
+    <svg class="wire" width="1032" height="690"><defs><marker id="em" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker><marker id="sm" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker><marker id="ep" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--point)"/></marker><marker id="sp" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--point)"/></marker><marker id="eg" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:#8b93a0"/></marker><marker id="sg" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:#8b93a0"/></marker></defs>
+      <path d="M177 132 L177 242" fill="none" style="stroke:#8b93a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#eg)"/>
+      <path d="M892 114 L892 194" fill="none" style="stroke:#8b93a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#eg)"/>
+      <path d="M177 378 L177 406" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#sm)" marker-end="url(#em)"/>
+      <path d="M330 285 L364 285" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#em)"/>
+      <path d="M517 328 L517 349" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#em)"/>
+      <path d="M517 435 L517 456" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#em)"/>
+      <path d="M670 285 L704 285" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#em)"/>
+      <path d="M670 499 L687 499 L687 300 L704 300" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#em)"/>
+      <path d="M856 328 L856 349" fill="none" style="stroke:var(--main)" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#em)"/>
+      <path d="M330 655 L364 655" fill="none" style="stroke:#8b93a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#eg)"/>
+      <path d="M670 655 L704 655" fill="none" style="stroke:#8b93a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#eg)"/>
+      <path d="M856 634 L856 576 L347 576 L347 392 L364 392" fill="none" style="stroke:#8b93a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#eg)"/>
+    </svg>
+    <div class="node o" style="left:24px;top:46px;width:230px;height:68px"><b>기상청 단기예보</b><span>4개 지점, 시간별</span></div>
+    <div class="node o" style="left:275px;top:46px;width:230px;height:68px"><b>TourAPI</b><span>관광지, 음식점, 카페</span></div>
+    <div class="node o" style="left:526px;top:46px;width:230px;height:68px"><b>TAGO</b><span>실시간 버스 도착</span></div>
+    <div class="node o" style="left:777px;top:46px;width:231px;height:68px"><b>Kakao Maps</b><span>탐색 지도, 길찾기 연결</span></div>
+    <div class="node " style="left:24px;top:242px;width:306px;height:136px"><b>서비스 (Dio)</b><span class="m">WeatherService</span><span class="m">TourService · TransitService</span><span>실패하면 지난 값으로 대신</span></div>
+    <div class="node k" style="left:24px;top:406px;width:306px;height:136px"><i>4</i><b>Hive</b><span class="m">cache: 저장 시각 + 응답</span><span class="m">routes: 내 일정</span><span>1분 (버스 도착) ~ 30일 (장소)</span></div>
+    <div class="node k" style="left:364px;top:242px;width:306px;height:86px"><i>1</i><b>지역 예보</b><span class="m">WeatherZone.of()</span><span>도착 시각의 날씨</span></div>
+    <div class="node k" style="left:364px;top:349px;width:306px;height:86px"><i>2</i><b>버스 길찾기</b><span class="m">TripSearch (RAPTOR)</span></div>
+    <div class="node k" style="left:364px;top:456px;width:306px;height:86px"><i>3</i><b>순서 비교</b><span class="m">flow_planner.dart</span></div>
+    <div class="node " style="left:704px;top:242px;width:304px;height:86px"><b>Riverpod</b><span class="m">app_providers.dart</span></div>
+    <div class="node " style="left:704px;top:349px;width:304px;height:193px"><b>화면</b><span>지금: 카드 추천, 해 끌기</span><span>탐색: 장소 찾기와 상세</span><span>일정: 직접 그린 지도와 시간표</span><span>설정: 4개 언어, 알림</span></div>
+    <div class="node " style="left:24px;top:634px;width:306px;height:42px"><b>정류장 CSV + 노선 순서</b></div>
+    <div class="node " style="left:364px;top:634px;width:306px;height:42px"><b><span class="m">build_data.py</span></b></div>
+    <div class="node " style="left:704px;top:634px;width:304px;height:42px"><b><span class="m">jeju_bus_data.dart</span></b></div>
+    <div class="tag" style="left:177px;top:163px">HTTPS, JSON</div>
+    <div class="tag" style="left:892px;top:163px">JS SDK, 앱 링크</div>
+    <div class="tag" style="left:600px;top:576px">앱에 담아 배포</div>
+  </div>
+  <div class="legend"><div><i>1</i>날씨</div><div><i>2</i>길찾기</div><div><i>3</i>순서 제안</div><div><i>4</i>저장과 장애 대비</div></div>
+</section>
+</html>
