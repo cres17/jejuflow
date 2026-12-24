@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jejuflow/core/models/forecast.dart';
 import 'package:jejuflow/core/models/place_kind.dart';
 import 'package:jejuflow/core/utils/daylight.dart';
-import 'package:jejuflow/core/utils/kma_forecast.dart';
 import 'package:jejuflow/core/utils/visit_fit.dart';
 
 import '../../support/forecast_fixture.dart';
@@ -30,17 +29,18 @@ void main() {
   test('해 뜨고 지는 시각이 천문연구원 값과 5분 안에서 맞는다', () {
     // 한국천문연구원이 발표하는 제주의 시각
     for (final (date, rise, set) in [
-      (DateTime.utc(2026, 12, 24, 3), (7, 35), (17, 31)),
-      (DateTime.utc(2026, 6, 21, 3), (5, 25), (19, 47)),
+      (DateTime(2026, 12, 24, 12), (7, 35), (17, 31)),
+      (DateTime(2026, 6, 21, 12), (5, 25), (19, 47)),
     ]) {
       final sun = Daylight.on(date);
       for (final (actual, (hour, minute)) in [
         (sun.sunrise, rise),
         (sun.sunset, set),
       ]) {
-        final kst = kstNow(actual);
-        expect(kst.day, date.day);
-        expect(kst.hour * 60 + kst.minute, closeTo(hour * 60 + minute, 5));
+        // 기기 시간대와 관계없이 제주의 시계로 읽은 값이다
+        expect(actual.day, date.day);
+        expect(
+            actual.hour * 60 + actual.minute, closeTo(hour * 60 + minute, 5));
       }
     }
   });
