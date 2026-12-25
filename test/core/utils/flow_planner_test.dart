@@ -142,6 +142,19 @@ void main() {
       expect(suggestion.avoidedClosedStops, 1);
     });
 
+    test('해가 진 뒤에 야외를 보는 순서를 피한다', () {
+      // 12월에는 다섯 시 반이면 해가 진다
+      final plan = buildDayPlan([
+        visit('museum', hamdeok, at(14), category: SpotCategory.indoor),
+        visit('coast', hamdeok, at(18)),
+      ], const {});
+      final suggestion = suggestFlow(plan)!;
+      expect(suggestion.ids, ['coast', 'museum']);
+      expect(suggestion.avoidedDarkStops, 1);
+      expect(isDarkDuring(plan[1]), isTrue);
+      expect(isDarkDuring(plan[0]), isFalse);
+    });
+
     test('일곱 곳이 넘어도 더 짧은 순서를 찾는다', () {
       final points = [hallim, seongsan, aewol, seopji, hamdeok, seogwipo];
       final plan = buildDayPlan([
@@ -162,51 +175,6 @@ void main() {
         visit('aewol', aewol, at(13)),
       ], const {});
       expect(suggestFlow(plan), isNull);
-    });
-  });
-
-  test('영업시간은 문 닫기 30분 전까지 도착하는 것으로 본다', () {
-    expect(isOpenAt('09:00-18:00', at(9)), isTrue);
-    expect(isOpenAt('09:00-18:00', at(17, 30)), isTrue);
-    expect(isOpenAt('09:00-18:00', at(17, 31)), isFalse);
-    expect(isOpenAt('09:00-18:00', at(8, 59)), isFalse);
-    for (final unknown in [null, '', 'All day', 'Check before visit']) {
-      expect(isOpenAt(unknown, at(23)), isTrue);
-    }
-  });
-
-  group('rankSpots', () {
-    final spots = [
-      spot('north', aewol),
-      spot('south', seogwipo),
-      spot('museum', seongsan, category: SpotCategory.indoor),
-    ];
-    List<String> ranked(Map<WeatherZone, ZoneForecast> forecasts) => [
-          for (final item in rankSpots(spots,
-              origin: (lat: 33.4996, lng: 126.5147),
-              now: at(10),
-              seed: 1,
-              forecasts: forecasts))
-            item.spot.id,
-        ];
-
-    test('가까운 곳이 앞서고, 비가 오면 산 너머 맑은 야외가 올라온다', () {
-      expect(ranked(const {}), ['north', 'south', 'museum']);
-      expect(ranked({WeatherZone.north: rainyHours(day, from: 0, until: 24)}).first,
-          'south');
-    });
-
-    test('도착할 때 문을 닫는 곳은 빼고, 관광지 둘에 끼니 하나를 섞는다', () {
-      final picked = rankSpots([
-        spot('closed', aewol, hours: '09:00-10:30'),
-        for (var i = 0; i < 4; i++) spot('sight-$i', seongsan),
-        for (var i = 0; i < 4; i++)
-          spot('meal-$i', aewol,
-              category: SpotCategory.indoor, tags: const ['restaurant']),
-      ], origin: (lat: 33.4996, lng: 126.5147), now: at(10), seed: 1, limit: 6);
-      expect([for (final item in picked) item.spot.isMeal],
-          [false, false, true, false, false, true]);
-      expect(picked.map((item) => item.spot.id), isNot(contains('closed')));
     });
   });
 
@@ -239,6 +207,28 @@ void main() {
         findDetours(plan,
             [spot('cafe', aewol, category: SpotCategory.indoor)],
             forecasts: wet),
+        hasLength(1),
+      );
+    });
+
+    test('머무는 도중에 비가 오거나 도착하면 어두운 야외는 권하지 않는다', () {
+      final soon = {
+        for (final zone in WeatherZone.values)
+          zone: rainyHours(day, from: 11, until: 24),
+      };
+      expect(findDetours(plan, [spot('between', aewol)], forecasts: soon),
+          isEmpty);
+
+      final evening = buildDayPlan([
+        visit('hallim', hallim, at(16, 30), category: SpotCategory.indoor),
+      ], const {});
+      const near = (lat: 33.4205, lng: 126.2620);
+      expect(findDetours(evening, [spot('coast', near)]), isEmpty);
+      expect(
+        findDetours(evening, [
+          spot('cafe', near,
+              category: SpotCategory.indoor, tags: const ['cafe']),
+        ]),
         hasLength(1),
       );
     });

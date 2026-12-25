@@ -83,6 +83,13 @@ class OrderCompare extends StatelessWidget {
                 placeCountLabel(lang, better.wetStops),
                 improves: better.wetStops < current.wetStops,
               ),
+            if (current.darkStops + better.darkStops > 0)
+              row(
+                darkStopsLabel(lang),
+                placeCountLabel(lang, current.darkStops),
+                placeCountLabel(lang, better.darkStops),
+                improves: better.darkStops < current.darkStops,
+              ),
             if (current.closedStops + better.closedStops > 0)
               row(
                 closedStopsLabel(lang),

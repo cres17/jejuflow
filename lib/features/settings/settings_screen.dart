@@ -13,6 +13,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final language = ref.watch(appLanguageProvider);
     final routeReminders = ref.watch(routeRemindersEnabledProvider);
+    final hasTaste = !ref.watch(tasteProvider).isEmpty;
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
@@ -84,6 +85,19 @@ class SettingsScreen extends ConsumerWidget {
                 ],
               ),
             ),
+            if (hasTaste)
+              _Section(
+                label: _tasteLabel(language),
+                child: _TonalList(
+                  children: [
+                    _ForgetRow(
+                      title: _tasteNote(language),
+                      action: _forgetLabel(language),
+                      onTap: ref.read(tasteProvider.notifier).forget,
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -192,6 +206,39 @@ class _SelectRow extends StatelessWidget {
   }
 }
 
+class _ForgetRow extends StatelessWidget {
+  const _ForgetRow({
+    required this.title,
+    required this.action,
+    required this.onTap,
+  });
+
+  final String title;
+  final String action;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(18, 10, 8, 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: GoogleFonts.inter(
+                    fontSize: 14, height: 1.45, color: AppColors.text2),
+              ),
+            ),
+            TextButton(
+              onPressed: onTap,
+              style: TextButton.styleFrom(foregroundColor: AppColors.accent),
+              child: Text(action),
+            ),
+          ],
+        ),
+      );
+}
+
 class _SwitchRow extends StatelessWidget {
   const _SwitchRow(
       {required this.title, required this.value, required this.onChanged});
@@ -262,4 +309,26 @@ String _routeRemindersLabel(AppLanguage lang) => switch (lang) {
       AppLanguage.en => 'Route reminders',
       AppLanguage.ja => '日程リマインダー',
       AppLanguage.zh => '行程提醒',
+    };
+
+String _tasteLabel(AppLanguage language) => switch (language) {
+      AppLanguage.ko => '추천',
+      AppLanguage.en => 'Recommendations',
+      AppLanguage.ja => 'おすすめ',
+      AppLanguage.zh => '推荐',
+    };
+
+String _tasteNote(AppLanguage language) => switch (language) {
+      AppLanguage.ko => '담고 넘긴 장소의 종류를 이 기기에만 기억해 추천 순서에 써요.',
+      AppLanguage.en =>
+        'The kinds of places you add and skip are remembered on this device only, to order recommendations.',
+      AppLanguage.ja => '追加・スキップした場所の種類をこの端末だけに記憶し、おすすめの順番に使います。',
+      AppLanguage.zh => '您添加和跳过的地点类型仅保存在本设备，用于调整推荐顺序。',
+    };
+
+String _forgetLabel(AppLanguage language) => switch (language) {
+      AppLanguage.ko => '지우기',
+      AppLanguage.en => 'Forget',
+      AppLanguage.ja => '消去',
+      AppLanguage.zh => '清除',
     };

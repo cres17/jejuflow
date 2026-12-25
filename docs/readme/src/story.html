@@ -18,17 +18,17 @@
   <div class="box how w4 to">
     <div class="no"><i>03</i>어떻게 풀었나</div>
     <ul>
-      <li><span>1</span><b>도착 시각의 지역 예보로 고름</b><p>예보 지점 4곳 중 산을 돌아가는 거리로 가장 가까운 곳을 씀. 비 맞는 야외는 이동 90분만큼 뒤로</p></li>
+      <li><span>1</span><b>머무는 동안의 날씨와 해로 고름</b><p>산을 돌아가는 거리로 가장 가까운 예보 지점을 씀. 비를 맞거나 해가 진 뒤의 야외, 문 닫는 곳은 못 보는 시간만큼 뒤로</p></li>
       <li><span>2</span><b>RAPTOR 길찾기를 기기에 넣음</b><p>정류장 1,538곳과 노선 21개. 버스를 한 번 탈 때마다 한 바퀴씩, 세 번 타는 길까지 찾음</p></li>
       <li><span>3</span><b>하루 순서를 비용으로 비교</b><p>7곳까지는 가능한 순서를 모두 비교하고, 그 이상은 한 곳씩 옮겨 보며 개선. 10분 넘게 줄 때만 제안</p></li>
       <li><span>4</span><b>끊겨도 쓰는 저장 구조</b><p>응답을 Hive에 저장 시각과 함께 보관. 호출이 실패하면 지난 값을 쓰고, 없는 예보는 없다고 표시</p></li>
     </ul>
   </div>
   <div class="box result w2">
-    <div class="no"><i>04</i>예시 하루로 확인</div>
+    <div class="no"><i>04</i>예시로 확인</div>
     <div class="num"><strong><s>8시간 40분</s><br>4시간 38분</strong><span>순서를 바꿨을 때 이동 시간</span></div>
-    <div class="num"><strong><s>1곳 →</s> 0곳</strong><span>비를 맞는 야외 장소</span></div>
-    <p class="note">한림공원, 성산일출봉, 애월해안, 섭지코지를 도는 하루를 앱이 계산한 값. 시간표가 아니라 거리와 배차 간격으로 어림한 시간</p>
+    <div class="num"><strong><s>29% →</s> 12%</strong><span>비, 어둠, 영업 종료로 제대로 못 보는 추천</span></div>
+    <p class="note">이동은 네 곳을 도는 하루를 앱이 어림한 값. 추천은 꾸며 낸 장소 1,200곳으로 시각과 날씨 210가지를 견준 값</p>
   </div>
 </section>
 </html>

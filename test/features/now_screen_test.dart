@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jejuflow/core/models/place_kind.dart';
 import 'package:jejuflow/core/models/spot.dart';
-import 'package:jejuflow/core/utils/flow_planner.dart';
 import 'package:jejuflow/core/utils/jeju_travel.dart';
+import 'package:jejuflow/core/utils/recommender.dart';
 import 'package:jejuflow/core/utils/trip_finder.dart';
 import 'package:jejuflow/features/now/now_screen.dart';
 import 'package:jejuflow/features/now/swipe_cards.dart';
@@ -18,10 +19,12 @@ void main() {
   setUp(stubGoogleFonts);
 
   const terminal = (lat: 33.4996, lng: 126.5147);
-  RankedSpot ranked(String name, GeoPoint point) => RankedSpot(
+  RankedSpot ranked(String name, GeoPoint point, [SpotReason? reason]) =>
+      RankedSpot(
         spot: testSpot(name, point, category: SpotCategory.indoor),
         travel: findTrips(terminal, point).first,
         weather: null,
+        reason: reason,
       );
 
   Future<ProviderContainer> open(
@@ -39,7 +42,7 @@ void main() {
       zoneForecastProvider.overrideWith((ref, zone) async => null),
       spotPhotosProvider.overrideWith((ref, id) async => const []),
       recommendedSpotsProvider.overrideWith((ref) async => [
-            ranked('애월해안', (lat: 33.4622, lng: 126.3095)),
+            ranked('애월해안', (lat: 33.4622, lng: 126.3095), SpotReason.sunset),
             ranked('비자림', (lat: 33.4912, lng: 126.8105)),
             ranked('성산일출봉', (lat: 33.4580, lng: 126.9425)),
           ]),
@@ -75,6 +78,17 @@ void main() {
     expect(find.byType(Scrollable), findsNothing);
     expect(find.textContaining('↓'), findsNothing);
     expect(find.textContaining('↑'), findsNothing);
+  });
+
+  testWidgets('권하는 까닭을 보여 주고, 넘긴 종류를 기억한다', (tester) async {
+    final container = await open(tester);
+    expect(find.text('노을 질 때 도착해요'), findsOneWidget);
+    expect(container.read(tasteProvider).isEmpty, isTrue);
+    await tester.tap(find.text('건너뛰기'));
+    await tester.pumpAndSettle();
+    expect(find.text('노을 질 때 도착해요'), findsNothing);
+    expect(container.read(tasteProvider).minutesFor(PlaceKind.coast),
+        lessThan(0));
   });
 
   testWidgets('왼쪽으로 넘기면 건너뛰고, 덜 끌면 제자리로 돌아온다', (tester) async {

@@ -1,3 +1,5 @@
+import 'place_kind.dart';
+
 class TourPlace {
   final String contentId;
   final String contentTypeId;
@@ -59,6 +61,10 @@ class TourPlace {
       '甜品',
     ].any(searchable.contains);
   }
+
+  /// 장소의 종류. 분류 코드를 먼저 보고, 없으면 이름으로 짐작한다.
+  PlaceKind get kind =>
+      PlaceKind.fromTourCategory(cat3) ?? PlaceKind.guess(title);
 
   /// 비가 와도 둘러볼 수 있는 관광지인지. TourAPI에는 실내 여부가 없어 이름으로 가린다.
   bool get looksIndoor {

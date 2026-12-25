@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:jejuflow/core/utils/flow_planner.dart';
+import 'package:jejuflow/core/utils/recommender.dart';
 import 'package:jejuflow/core/utils/trip_finder.dart';
 import 'package:jejuflow/features/now/swipe_cards.dart';
 

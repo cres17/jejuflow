@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'place_kind.dart';
+
 enum SpotCategory { outdoor, indoor, both }
 enum SpotRegion { jejuCity, seogwipo }
 
@@ -26,6 +28,7 @@ class Spot {
   final String contentId;
   final double lat;
   final double lng;
+  final PlaceKind? _kind;
 
   // Populated from API
   String? photoUrl;
@@ -52,7 +55,8 @@ class Spot {
     required this.contentId,
     required this.lat,
     required this.lng,
-  });
+    PlaceKind? kind,
+  }) : _kind = kind;
 
   factory Spot.fromMap(Map<String, dynamic> m) => Spot(
     id:             m['id'],
@@ -80,5 +84,8 @@ class Spot {
   bool get isOutdoor => category == SpotCategory.outdoor;
   bool get isIndoor  => category == SpotCategory.indoor || category == SpotCategory.both;
   bool get isInJejuCity => region == SpotRegion.jejuCity;
+  /// 어떤 곳인지. 받은 분류가 없으면 태그와 이름으로 짐작한다.
+  late final PlaceKind kind = _kind ?? PlaceKind.guess(nameEn, tags: tags);
+
   bool get isMeal => tags.contains('restaurant') || tags.contains('cafe');
 }

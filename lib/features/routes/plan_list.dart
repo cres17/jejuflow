@@ -8,6 +8,7 @@ import '../../core/models/trip.dart';
 import '../../core/models/weather.dart';
 import '../../core/utils/flow_planner.dart';
 import '../../core/utils/route_utils.dart';
+import '../../core/utils/visit_fit.dart';
 import '../../providers/app_providers.dart';
 import '../../shared/flow_labels.dart';
 import '../../shared/trip_labels.dart';
@@ -47,7 +48,8 @@ bool needsAttention(
         DayPlanItem item, Map<WeatherZone, ZoneForecast> forecasts) =>
     item.lateMinutes >= _noticeLateMinutes ||
     !isOpenAt(item.spot?.hours, item.arrival) ||
-    _badWeather(item, weatherDuring(item, forecasts)?.condition);
+    _badWeather(item, weatherDuring(item, forecasts)?.condition) ||
+    isDarkDuring(item);
 
 bool _badWeather(DayPlanItem item, WeatherCondition? weather) =>
     item.isOutdoor == true && (weather?.isBad ?? false);
@@ -199,7 +201,7 @@ class _PlaceRow extends StatelessWidget {
   final VoidCallback onToggle;
   final PlanActions actions;
 
-  /// 살펴봐야 할 것 하나. 늦음, 문 닫음, 비바람 순서로 급한 것을 고른다.
+  /// 살펴봐야 할 것 하나. 늦음, 문 닫음, 비바람, 어두움 순서로 급한 것을 고른다.
   String? _notice() {
     if (item.lateMinutes >= _noticeLateMinutes) {
       return lateLabel(lang, DateFormat('HH:mm').format(item.route.savedAt),
@@ -209,9 +211,10 @@ class _PlaceRow extends StatelessWidget {
     if (!isOpenAt(hours, item.arrival)) {
       return closedOnArrivalLabel(lang, hours!);
     }
-    return _badWeather(item, weather)
-        ? badWeatherLabel(lang, weatherLabelFor(lang, weather!))
-        : null;
+    if (_badWeather(item, weather)) {
+      return badWeatherLabel(lang, weatherLabelFor(lang, weather!));
+    }
+    return isDarkDuring(item) ? darkThenLabel(lang) : null;
   }
 
   @override

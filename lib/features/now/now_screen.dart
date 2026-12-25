@@ -10,8 +10,9 @@ import '../../core/constants/spot_data.dart';
 import '../../core/models/forecast.dart';
 import '../../core/models/spot.dart';
 import '../../core/models/weather.dart' show WeatherCondition;
-import '../../core/utils/flow_planner.dart';
+import '../../core/utils/daylight.dart';
 import '../../core/utils/jeju_travel.dart';
+import '../../core/utils/recommender.dart';
 import '../../core/utils/route_utils.dart';
 import '../../providers/app_providers.dart';
 import '../../shared/flow_labels.dart';
@@ -146,7 +147,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _Header(
-                        flowIndoor: sky.isBad,
+                        flowIndoor: sky.isBad || sky.isDark,
                         lang: lang,
                         region: region,
                         onRefresh: _refresh,
@@ -258,6 +259,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
             ? loaded?.temperature
             : previewed?.temperature;
     final isBad = weather?.isBad ?? false;
+    final isDark = Daylight.on(time).isDark(time);
     final clearZone = isBad
         ? _clearZone(ref.watch(islandForecastProvider).valueOrNull, time)
         : null;
@@ -273,7 +275,10 @@ class _NowScreenState extends ConsumerState<NowScreen> {
               ? clearElsewhereLabel(lang, clearZone)
               : isBad
                   ? _weatherIndoorCopy(lang)
-                  : _weatherOutdoorCopy(lang),
+                  : isDark
+                      ? _darkCopy(lang)
+                      : _weatherOutdoorCopy(lang),
+      isDark: isDark,
       outlook: [
         for (var h = 6; h <= 20; h++)
           forecast?.at(at(h.toDouble()))?.condition,
@@ -301,11 +306,13 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     ref.read(tabIndexProvider.notifier).state = 1;
   }
 
-  void _skip(RankedSpot ranked) =>
-      ref.read(skippedSpotIdsProvider.notifier).state = {
-        ...ref.read(skippedSpotIdsProvider),
-        ranked.spot.id,
-      };
+  void _skip(RankedSpot ranked) {
+    ref.read(tasteProvider.notifier).skipped(ranked.spot);
+    ref.read(skippedSpotIdsProvider.notifier).state = {
+      ...ref.read(skippedSpotIdsProvider),
+      ranked.spot.id,
+    };
+  }
 
   /// 언제 갈지 묻는다. 넣기로 하면 저장하는 일을 돌려주고, 카드가 넘어간 뒤에 저장한다.
   Future<Future<void> Function()?> _askToAdd(RankedSpot ranked) async {
@@ -315,12 +322,14 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     final routes = ref.read(savedRoutesProvider.notifier);
     final draft = ref.read(routeDraftProvider.notifier);
     final schedule = ref.read(routeDraftScheduleProvider.notifier);
+    final taste = ref.read(tasteProvider.notifier);
     final result = await showDialog<({bool added, DateTime? scheduledAt})>(
       context: context,
       builder: (context) => _AddSpotDialog(spot: spot, lang: lang),
     );
     if (result == null || !result.added) return null;
     return () async {
+      taste.added(spot);
       final visitAt = result.scheduledAt;
       draft.update((spots) => [
             ...spots,
@@ -351,6 +360,7 @@ class _Sky {
     required this.temperature,
     required this.label,
     required this.copy,
+    required this.isDark,
     required this.outlook,
   });
 
@@ -359,6 +369,9 @@ class _Sky {
   final String temperature;
   final String label;
   final String copy;
+
+  /// 야외를 둘러보기에 어두운지
+  final bool isDark;
 
   /// 6시부터 20시까지의 날씨
   final List<WeatherCondition?> outlook;
@@ -555,6 +568,13 @@ String _weatherOutdoorCopy(AppLanguage lang) => switch (lang) {
       AppLanguage.zh => '适合户外活动。可以轻松搭乘巴士移动。',
     };
 
+String _darkCopy(AppLanguage lang) => switch (lang) {
+      AppLanguage.ko => '어두운 시간이에요. 불이 켜진 곳부터 보여 드려요.',
+      AppLanguage.en => "It's dark out. Starting with places still lit up.",
+      AppLanguage.ja => '暗い時間です。明かりのある場所からご案内します。',
+      AppLanguage.zh => '天色已暗。先为您推荐亮着灯的地方。',
+    };
+
 String _indoorLabel(AppLanguage lang) => switch (lang) {
       AppLanguage.ko => '실내',
       AppLanguage.en => 'Indoor',
@@ -640,7 +660,25 @@ class _SpotCard extends StatelessWidget {
         builder: (context, box) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: AppSpotImage(spot: spot, height: double.infinity)),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: AppSpotImage(spot: spot, height: double.infinity),
+                  ),
+                  if (ranked.reason case final reason?)
+                    Positioned(
+                      left: 10,
+                      right: 10,
+                      top: 10,
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: _Reason(reason, lang: lang),
+                      ),
+                    ),
+                ],
+              ),
+            ),
             const SizedBox(height: 6),
             Text(
               spotDisplayName(spot, lang),
@@ -691,6 +729,43 @@ class _SpotCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 이 장소를 권하는 까닭. 사진 위에 얹어 카드의 높이를 늘리지 않는다.
+class _Reason extends StatelessWidget {
+  const _Reason(this.reason, {required this.lang});
+
+  final SpotReason reason;
+  final AppLanguage lang;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(9, 5, 11, 5),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(reasonIcon(reason), size: 15, color: AppColors.accent),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                reasonLabel(lang, reason),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  height: 1.2,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.text1,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
 }
 
 String _spotCategoryLabel(AppLanguage lang, SpotCategory category) {

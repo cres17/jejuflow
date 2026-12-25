@@ -11,6 +11,7 @@ import '../core/models/saved_route.dart';
 import '../core/models/saved_routes_codec.dart';
 import '../core/models/crowd_data.dart';
 import '../core/models/place.dart';
+import '../core/models/place_kind.dart';
 import '../core/constants/colors.dart';
 import '../core/constants/spot_data.dart';
 import '../core/services/weather_service.dart';
@@ -21,7 +22,9 @@ import '../core/services/local_notification_service.dart';
 import '../core/utils/flow_planner.dart';
 import '../core/utils/jeju_travel.dart';
 import '../core/utils/location_utils.dart';
+import '../core/utils/recommender.dart';
 import '../core/utils/route_utils.dart';
+import '../core/utils/taste.dart';
 import '../core/utils/trip_finder.dart';
 import '../core/utils/weather_utils.dart';
 
@@ -601,6 +604,62 @@ final allPlaceSpotsProvider =
 /// 해를 끌어 미리 보는 오늘의 시각. 끌지 않았으면 null이고 지금을 뜻한다.
 final previewTimeProvider = StateProvider<DateTime?>((ref) => null);
 
+/// 담고 넘긴 것에서 익힌 취향. 기기에만 저장한다.
+class TasteNotifier extends Notifier<Taste> {
+  static const _key = 'taste:kinds';
+
+  /// 저장소를 열지 않은 곳(위젯 테스트)에서는 기억하지 않고 동작만 한다.
+  Box<String>? get _box =>
+      Hive.isBoxOpen('cache') ? Hive.box<String>('cache') : null;
+
+  @override
+  Taste build() => Taste.decode(_box?.get(_key));
+
+  void added(Spot spot) => _save(state.added(spot.kind));
+  void skipped(Spot spot) => _save(state.skipped(spot.kind));
+
+  void forget() {
+    state = Taste.none;
+    _box?.delete(_key);
+  }
+
+  void _save(Taste taste) {
+    state = taste;
+    _box?.put(_key, taste.encode());
+  }
+}
+
+final tasteProvider =
+    NotifierProvider<TasteNotifier, Taste>(TasteNotifier.new);
+
+/// 추천받는 날의 일정에서 추천에 쓰는 것. 다음에 갈 곳과 이미 정한 끼니 시각이다.
+final _plannedAheadProvider =
+    Provider<({NextStop? next, String mealTimes})>((ref) {
+  final from = ref.watch(previewTimeProvider) ?? DateTime.now();
+  final today = [
+    for (final route in ref.watch(savedRoutesProvider).valueOrNull ??
+        const <SavedRoute>[])
+      if (dayKeyOf(route.savedAt) == dayKeyOf(from) && hasVisitTime(route))
+        route,
+  ]..sort((a, b) => a.savedAt.compareTo(b.savedAt));
+  NextStop? next;
+  for (final route in today) {
+    if (route case SavedRoute(:final lat?, :final lng?)
+        when route.savedAt.isAfter(from)) {
+      next = NextStop(point: (lat: lat, lng: lng), arrival: route.savedAt);
+      break;
+    }
+  }
+  return (
+    next: next,
+    // 내용이 같으면 같은 값이 되어 다시 추천하지 않는다
+    mealTimes: [
+      for (final route in today)
+        if (route.isMeal) route.savedAt.toIso8601String(),
+    ].join(','),
+  );
+});
+
 /// 지금(또는 미리 보는 시각에) 출발하면 갈 만한 곳. 화면에서 담거나 넘긴 곳을 빼도 남도록
 /// 넉넉히 고른다.
 final recommendedSpotsProvider = FutureProvider<List<RankedSpot>>((ref) async {
@@ -610,12 +669,20 @@ final recommendedSpotsProvider = FutureProvider<List<RankedSpot>>((ref) async {
     for (final type in PlaceType.values)
       ref.watch(allPlaceSpotsProvider(type).future),
   ]);
+  final planned = ref.watch(_plannedAheadProvider);
   return rankSpots(
     spots.expand((list) => list),
     origin: origin,
     now: ref.watch(previewTimeProvider) ?? DateTime.now(),
     seed: seed,
     forecasts: await ref.watch(islandForecastProvider.future),
+    // 넘길 때마다 순서가 바뀌면 보던 카드가 달라지므로 새로 고칠 때 반영한다
+    taste: ref.read(tasteProvider),
+    next: planned.next,
+    mealTimes: [
+      for (final time in planned.mealTimes.split(','))
+        if (time.isNotEmpty) DateTime.parse(time),
+    ],
     limit: 60,
   );
 });
@@ -1526,5 +1593,10 @@ Spot? _tourPlaceToSpot(
     contentId: place.contentId,
     lat: lat,
     lng: lng,
+    kind: switch (type) {
+      PlaceType.tourist => place.kind,
+      PlaceType.restaurant => PlaceKind.restaurant,
+      PlaceType.cafe => PlaceKind.cafe,
+    },
   )..photoUrl = place.displayImage;
 }
